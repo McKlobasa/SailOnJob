@@ -1,31 +1,45 @@
 // ---------- boat 4: 5.3 m racing catamaran (beach / sport cat): two slender hulls, aluminium beams, trampoline,
 // rotating wing mast with a square-top fully battened main, small jib on a bridle, trapeze, twin kick-up rudders
 // joined by a tiller bar. Two crew: the helm hikes on the windward hull, the crew goes out on the wire.
-function sailor(o) { // simple jointed figure, origin at the hips, facing -z
+// Crew figures are plain black silhouettes: one unlit material, no face or detail, tapered limbs with a sphere at
+// every joint so nothing ever gaps when a pose bends them. Joint positions are fixed (poses, tiller hand and the
+// trapeze hook depend on them): hips at the origin, shoulders (±0.2, 0.5), elbows 0.32 below, knees 0.44 below
+// the hips, ankles 0.42 below the knees. Facing -z, about 1.78 m tall standing.
+const SILHOUETTE = new THREE.MeshBasicMaterial({ color: 0x000000 }); sharedMats.add(SILHOUETTE);
+function sailor() { // origin at the hips, facing -z
   const g = new THREE.Group(), upper = new THREE.Group(); g.add(upper);
-  const suit = std({ color: o.suit, roughness: 0.75 }), vest = std({ color: o.vest, roughness: 0.6 }), skin = std({ color: 0xc8987a, roughness: 0.7 }), hel = std({ color: o.helmet, roughness: 0.35 });
-  const cap = (r, l, m, p) => mesh(new THREE.CapsuleGeometry(r, l, 4, 10), m, p);
-  cap(0.14, 0.3, suit, upper).position.y = 0.3;
-  const v = mesh(new THREE.CylinderGeometry(0.175, 0.16, 0.36, 14), vest, upper); v.position.set(0, 0.36, 0); v.scale.z = 0.78;
-  mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 14), M.dark, upper).position.y = 0.17; // harness belt
-  cap(0.05, 0.06, skin, upper).position.y = 0.6;
-  mesh(new THREE.SphereGeometry(0.105, 16, 12), skin, upper).position.set(0, 0.76, -0.01);
-  const h = mesh(new THREE.SphereGeometry(0.125, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hel, upper); h.position.set(0, 0.78, 0.01);
-  box(0.16, 0.035, 0.02, std({ color: 0x101418, roughness: 0.1, metalness: 0.4 }), 0, 0.77, -0.1, upper, false); // sunglasses
+  const m = SILHOUETTE;
+  const ball = (r, p, x, y, z, sx = 1, sy = 1, sz = 1) => { const o = mesh(new THREE.SphereGeometry(r, 14, 10), m, p); o.position.set(x, y, z); o.scale.set(sx, sy, sz); return o; };
+  const seg = (r1, r2, len, p) => { // tapered limb hanging down from its joint, rounded at both ends
+    const gm = new THREE.CylinderGeometry(r1, r2, len, 12, 1, true); gm.translate(0, -len / 2, 0); mesh(gm, m, p);
+    ball(r1, p, 0, 0, 0); ball(r2, p, 0, -len, 0);
+  };
+  { // torso: a lathed body (hips, waist, chest, sloping shoulders, neck), flattened front to back
+    const prof = [[0.001, 0.0], [0.13, 0.02], [0.145, 0.08], [0.135, 0.17], [0.15, 0.28], [0.17, 0.38], [0.175, 0.45], [0.16, 0.5], [0.12, 0.54], [0.06, 0.575], [0.05, 0.6], [0.05, 0.66], [0.001, 0.67]];
+    const t = mesh(new THREE.LatheGeometry(prof.map(([r, y]) => new THREE.Vector2(r, y)), 20), m, upper); t.scale.z = 0.62;
+    ball(0.06, upper, 0, 0.38, -0.045, 2.2, 1.1, 1); // chest, a little forward of the spine
+  }
+  ball(0.105, upper, 0, 0.758, 0.0, 0.9, 1.08, 1.04); // head
+  ball(0.07, upper, 0, 0.7, -0.035, 1, 1, 1);        // jaw and chin
   const arms = [];
   for (const sd of [1, -1]) {
     const sh = new THREE.Group(); sh.position.set(sd * 0.2, 0.5, 0); upper.add(sh);
-    cap(0.05, 0.28, suit, sh).position.y = -0.16;
-    const el = new THREE.Group(); el.position.y = -0.32; sh.add(el); cap(0.045, 0.24, suit, el).position.y = -0.14;
-    mesh(new THREE.SphereGeometry(0.045, 10, 8), std({ color: 0x2a2a2a, roughness: 0.8 }), el).position.y = -0.3; // glove
+    ball(0.068, sh, 0, 0, 0);                          // deltoid
+    seg(0.054, 0.04, 0.32, sh);
+    const el = new THREE.Group(); el.position.y = -0.32; sh.add(el);
+    seg(0.042, 0.03, 0.25, el);
+    ball(0.034, el, 0, -0.3, -0.004, 0.9, 1.9, 1.3);   // hand
     arms.push({ sh, el });
   }
+  ball(0.16, g, 0, 0.01, 0.01, 1, 0.72, 0.7); // pelvis and seat, stays with the legs when the upper body leans
   const legs = [];
   for (const sd of [1, -1]) {
     const hp = new THREE.Group(); hp.position.set(sd * 0.09, 0, 0); g.add(hp);
-    cap(0.062, 0.34, suit, hp).position.y = -0.22;
-    const kn = new THREE.Group(); kn.position.y = -0.44; hp.add(kn); cap(0.054, 0.32, suit, kn).position.y = -0.2;
-    box(0.09, 0.07, 0.24, std({ color: 0x23272b, roughness: 0.8 }), 0, -0.42, -0.06, kn); // boot
+    seg(0.082, 0.054, 0.44, hp);
+    const kn = new THREE.Group(); kn.position.y = -0.44; hp.add(kn);
+    seg(0.054, 0.036, 0.42, kn);
+    ball(0.05, kn, 0, -0.13, 0.012, 1, 1.9, 1.05);      // calf
+    ball(0.045, kn, 0, -0.445, -0.065, 0.95, 0.75, 2.9); // foot
     legs.push({ hp, kn });
   }
   return { g, upper, arms, legs };
@@ -144,7 +158,7 @@ BUILDERS.cat = () => {
   const scr = screenMesh(0.15, 0.1, 192, 128, rig.mast); scr.m.position.set(0, 1.6 - (9.35 + base) / 2, 0.1);
   box(0.17, 0.12, 0.02, M.dark, 0, 1.6 - (9.35 + base) / 2, 0.088, rig.mast, false);
   // ---- crew
-  const helm = sailor({ suit: 0x1d2a38, vest: 0xd8452b, helmet: 0xf2f2f0 }), crew = sailor({ suit: 0x23303d, vest: 0x1d8fa6, helmet: 0xf2c230 });
+  const helm = sailor(), crew = sailor();
   yacht.add(helm.g); yacht.add(crew.g);
   const HZ = ZR - 0.3, CZ = ZF + 0.08, helmEye = V(0, 1.6, HZ);
   const _p = new THREE.Vector3(), _h = new THREE.Vector3(), _e = new THREE.Vector3();
