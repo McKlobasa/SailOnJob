@@ -2126,46 +2126,17 @@ BUILDERS.garcia = () => {
 // ---------- boat 4: 5.3 m racing catamaran (beach / sport cat): two slender hulls, aluminium beams, trampoline,
 // rotating wing mast with a square-top fully battened main, small jib on a bridle, trapeze, twin kick-up rudders
 // joined by a tiller bar. Two crew: the helm hikes on the windward hull, the crew goes out on the wire.
-// Crew figures are plain black silhouettes: one unlit material, no face or detail, tapered limbs with a sphere at
-// every joint so nothing ever gaps when a pose bends them. Joint positions are fixed (poses, tiller hand and the
-// trapeze hook depend on them): hips at the origin, shoulders (±0.2, 0.5), elbows 0.32 below, knees 0.44 below
-// the hips, ankles 0.42 below the knees. Facing -z, about 1.78 m tall standing.
-const SILHOUETTE = new THREE.MeshBasicMaterial({ color: 0x000000 }); sharedMats.add(SILHOUETTE);
-function sailor() { // origin at the hips, facing -z
+// No crew figures are drawn: the crew is an invisible jointed rig (origin at the hips, facing -z) that still poses,
+// so the helm view sits where the helm's head would be. Shoulders (±0.2, 0.5), elbows 0.32 below, knees 0.44 below
+// the hips.
+function sailor() {
   const g = new THREE.Group(), upper = new THREE.Group(); g.add(upper);
-  const m = SILHOUETTE;
-  const ball = (r, p, x, y, z, sx = 1, sy = 1, sz = 1) => { const o = mesh(new THREE.SphereGeometry(r, 14, 10), m, p); o.position.set(x, y, z); o.scale.set(sx, sy, sz); return o; };
-  const seg = (r1, r2, len, p) => { // tapered limb hanging down from its joint, rounded at both ends
-    const gm = new THREE.CylinderGeometry(r1, r2, len, 12, 1, true); gm.translate(0, -len / 2, 0); mesh(gm, m, p);
-    ball(r1, p, 0, 0, 0); ball(r2, p, 0, -len, 0);
-  };
-  { // torso: a lathed body (hips, waist, chest, sloping shoulders, neck), flattened front to back
-    const prof = [[0.001, 0.0], [0.13, 0.02], [0.145, 0.08], [0.135, 0.17], [0.15, 0.28], [0.17, 0.38], [0.175, 0.45], [0.16, 0.5], [0.12, 0.54], [0.06, 0.575], [0.05, 0.6], [0.05, 0.66], [0.001, 0.67]];
-    const t = mesh(new THREE.LatheGeometry(prof.map(([r, y]) => new THREE.Vector2(r, y)), 20), m, upper); t.scale.z = 0.62;
-    ball(0.06, upper, 0, 0.38, -0.045, 2.2, 1.1, 1); // chest, a little forward of the spine
-  }
-  ball(0.105, upper, 0, 0.758, 0.0, 0.9, 1.08, 1.04); // head
-  ball(0.07, upper, 0, 0.7, -0.035, 1, 1, 1);        // jaw and chin
-  const arms = [];
+  const arms = [], legs = [];
   for (const sd of [1, -1]) {
     const sh = new THREE.Group(); sh.position.set(sd * 0.2, 0.5, 0); upper.add(sh);
-    ball(0.068, sh, 0, 0, 0);                          // deltoid
-    seg(0.054, 0.04, 0.32, sh);
-    const el = new THREE.Group(); el.position.y = -0.32; sh.add(el);
-    seg(0.042, 0.03, 0.25, el);
-    ball(0.034, el, 0, -0.3, -0.004, 0.9, 1.9, 1.3);   // hand
-    arms.push({ sh, el });
-  }
-  ball(0.16, g, 0, 0.01, 0.01, 1, 0.72, 0.7); // pelvis and seat, stays with the legs when the upper body leans
-  const legs = [];
-  for (const sd of [1, -1]) {
+    const el = new THREE.Group(); el.position.y = -0.32; sh.add(el); arms.push({ sh, el });
     const hp = new THREE.Group(); hp.position.set(sd * 0.09, 0, 0); g.add(hp);
-    seg(0.082, 0.054, 0.44, hp);
-    const kn = new THREE.Group(); kn.position.y = -0.44; hp.add(kn);
-    seg(0.054, 0.036, 0.42, kn);
-    ball(0.05, kn, 0, -0.13, 0.012, 1, 1.9, 1.05);      // calf
-    ball(0.045, kn, 0, -0.445, -0.065, 0.95, 0.75, 2.9); // foot
-    legs.push({ hp, kn });
+    const kn = new THREE.Group(); kn.position.y = -0.44; hp.add(kn); legs.push({ hp, kn });
   }
   return { g, upper, arms, legs };
 }
@@ -2187,7 +2158,7 @@ BUILDERS.cat = () => {
   { // crowned deck, non-skid
     const N = 48, C = 8, pos = [], idx = [];
     for (let i = 0; i <= N; i++) { const t = i / N, hb = Math.max(0.002, H.halfBeam(t) - 0.002), cr = 0.055 * Math.min(1, hb / 0.16); for (let c = 0; c <= C; c++) { const u = lerp(-1, 1, c / C); pos.push(u * hb, H.sheer(t) + cr * (1 - u * u), zOf(t)); } }
-    for (let i = 0; i < N; i++) for (let c = 0; c < C; c++) { const a = i * (C + 1) + c, b = a + C + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+    for (let i = 0; i < N; i++) for (let c = 0; c < C; c++) { const a = i * (C + 1) + c, b = a + C + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     const uv = []; for (let i = 0; i <= N; i++) for (let c = 0; c <= C; c++) uv.push(c / C * 0.5, i / N * 5); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(idx); g.computeVertexNormals(); mesh(g, deckNS);
@@ -2283,8 +2254,7 @@ BUILDERS.cat = () => {
   const scr = screenMesh(0.15, 0.1, 192, 128, rig.mast); scr.m.position.set(0, 1.6 - (9.35 + base) / 2, 0.1);
   box(0.17, 0.12, 0.02, M.dark, 0, 1.6 - (9.35 + base) / 2, 0.088, rig.mast, false);
   // ---- crew
-  const helm = sailor(), crew = sailor();
-  yacht.add(helm.g); yacht.add(crew.g);
+  const helm = sailor(); yacht.add(helm.g);
   const HZ = ZR - 0.3, CZ = ZF + 0.08, helmEye = V(0, 1.6, HZ);
   const _p = new THREE.Vector3(), _h = new THREE.Vector3(), _e = new THREE.Vector3();
   let sideV = 1, tI = -1;
@@ -2312,10 +2282,7 @@ BUILDERS.cat = () => {
   };
   const crewPose = (b) => {
     const cx = b.crewX, side = cx >= 0 ? 1 : -1, ax = Math.abs(cx), inner = SP - 0.32;
-    if (ax > SP) pose(crew, 2, side, 0, CZ, Math.min(1, (ax - SP) / BOATS.cat.trap));
-    else if (ax > inner) pose(crew, 1, side, side * lerp(inner, SP - 0.02, (ax - inner) / (SP - inner)), CZ, (ax - inner) / (SP - inner) * 0.4);
-    else pose(crew, 0, side, cx, CZ + 0.15, 0);
-    // helm: follows the crew across, hikes harder as the crew goes out
+    // helm (unseen): follows the crew's side across, hikes harder as the crew goes out; the eye follows the head
     sideV += (side - sideV) * 0.06; if (Math.abs(sideV) > 1) sideV = Math.sign(sideV);
     const hs = Math.sign(sideV) || 1, mid = Math.abs(sideV) < 0.85, out = Math.min(1, ax / (SP + 0.6));
     let lean;
@@ -2328,24 +2295,22 @@ BUILDERS.cat = () => {
     const tips = rudders.map(r => { const a = -b.rudder; return V(r.position.x - Math.sin(a) * (ARM - 0.05), ytl, r.position.z - Math.cos(a) * (ARM - 0.05)); });
     setRod(tBar, tips[0], tips[1], 0.016);
     _p.copy(tips[0]).add(tips[1]).multiplyScalar(0.5); _p.y += 0.02;
-    _h.set(-hs * 0.12, 0.35, -0.3).applyMatrix4(helm.upper.matrix).applyMatrix4(helm.g.matrix);
+    _h.set(hs * (SP - 0.12), dy(HZ - 0.55) + 0.03, HZ - 0.55); // nobody holds it: it lies along the windward hull
     setRod(tExt, _p, _h, 0.011); const gd = _h.clone().sub(_p).normalize(); setRod(tGrip, _h.clone().addScaledVector(gd, -0.25), _h.clone().addScaledVector(gd, 0.05), 0.016);
     // trapeze: the windward wire to the crew's harness when out, the others hang by the shrouds
     const hound = V(0, HOUND - 0.02, MAST_Z);
     [1, -1].forEach((s, i) => {
       const T = trap[i]; let end;
-      if (s === side && ax > SP) { crew.g.updateMatrix(); end = V(0, 0.18, 0.02).applyMatrix4(crew.g.matrix); }
-      else end = V(s * (SP - 0.25), 1.45, MAST_Z + 0.25);
+      end = V(s * (SP - 0.25), 1.45, MAST_Z + 0.25);
       setRod(T.w, hound, end, 0.0028);
       const dir = end.clone().sub(hound).normalize(); setRod(T.h, end.clone().addScaledVector(dir, -0.02), end.clone().addScaledVector(dir, 0.1), 0.012);
-      setRod(T.c, end.clone().addScaledVector(dir, 0.1), s === side && ax > SP ? end.clone().addScaledVector(dir, 0.1) : V(s * (SP - 0.05), sz(MAST_Z + 0.5) + 0.04, MAST_Z + 0.5), 0.004);
+      setRod(T.c, end.clone().addScaledVector(dir, 0.1), V(s * (SP - 0.05), sz(MAST_Z + 0.5) + 0.04, MAST_Z + 0.5), 0.004);
     });
     return lean;
   };
   const inst = (b, t) => {
     crewPose(b);
-    helm.g.visible = opt.view !== 'helm';
-    rig.mast.rotation.y = b.boom * D2R * 0.75; // rotating wing mast follows the boom
+        rig.mast.rotation.y = b.boom * D2R * 0.75; // rotating wing mast follows the boom
     if (t - tI < 0.3 && t >= tI) return; tI = t;
     INST.night = U.uSun.value.y < -0.02;
     drawNumInst(scr, 'HDG', String(Math.round(b.heading)).padStart(3, '0') + '°', 'T', 'SPD ' + (Math.max(0, b.u) * 1.94384).toFixed(1) + ' kn');
