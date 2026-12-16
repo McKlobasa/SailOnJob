@@ -1,0 +1,17 @@
+#!/bin/bash
+cd /home/claude/sail
+{
+cat shell_top.html
+echo '<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>'
+echo '<script>'
+grep -v "module.exports" physics.js
+echo '</script>'
+echo '<script>'
+echo '{'
+echo "'use strict';"
+cat p1_world.js p2_render.js p3a_core.js p3b_boats.js p3_wake.js p7_myth.js p8_monsters.js p4_game.js p5_ui.js p6_life.js
+echo '}'
+echo '</script>'
+echo '</body></html>'
+} > index.html
+wc -c index.html

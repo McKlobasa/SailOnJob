@@ -1,0 +1,519 @@
+// ---------- boat models: shared parts (local frame: -z bow, +x starboard, y up, waterline y=0)
+const boat = new THREE.Group(); boat.rotation.order = 'YXZ'; scene.add(boat);
+let yacht = new THREE.Group(); boat.add(yacht);
+let BT = null; // current boat build
+
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
+}
+const teakTex = canvasTex(256, 256, (g, w, h) => {
+  const r = mulberry(5);
+  for (let i = 0; i < 8; i++) {
+    const x = i * 32; g.fillStyle = `hsl(${24 + r() * 7},${42 + r() * 12}%,${29 + r() * 8}%)`; g.fillRect(x, 0, 32, h);
+    for (let k = 0; k < 36; k++) { g.strokeStyle = `rgba(45,22,8,${0.07 + r() * 0.13})`; g.lineWidth = 1; const xx = x + 3 + r() * 29; g.beginPath(); g.moveTo(xx, 0); g.bezierCurveTo(xx + r() * 4 - 2, h / 3, xx + r() * 4 - 2, 2 * h / 3, xx + r() * 3 - 1.5, h); g.stroke(); }
+    g.fillStyle = '#1b130c'; g.fillRect(x, 0, 3, h);
+  }
+});
+const deckTex = canvasTex(128, 128, (g, w, h) => {
+  g.fillStyle = '#e7e3d9'; g.fillRect(0, 0, w, h); const r = mulberry(9);
+  for (let i = 0; i < 1600; i++) { g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.14)'; g.fillRect(r() * w, r() * h, 1.5, 1.5); }
+  g.strokeStyle = 'rgba(0,0,0,0.045)'; for (let i = 0; i < w; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + h, h); g.stroke(); g.beginPath(); g.moveTo(i, h); g.lineTo(i + h, 0); g.stroke(); }
+});
+deckTex.repeat.set(2, 2);
+function sailTex(o) { // o: {base, seam, uv (strip colour), battens, reefs, text, textCol, seams}
+  return canvasTex(256, 512, (g, w, h) => {
+    const Y = v => (1 - v) * h, X = u => u * w;
+    g.fillStyle = o.base; g.fillRect(0, 0, w, h);
+    const r = mulberry(o.seed || 4);
+    for (let i = 0; i < 2500; i++) { g.fillStyle = `rgba(150,140,120,${r() * 0.05})`; g.fillRect(r() * w, r() * h, 2, 1); }
+    g.strokeStyle = o.seam; g.lineWidth = 1.5;
+    const n = o.seams || 12;
+    for (let k = 1; k < n; k++) { const y = Y(k / n); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.globalAlpha = 0.4; g.beginPath(); g.moveTo(0, y + 3); g.lineTo(w, y + 3); g.stroke(); g.globalAlpha = 1; }
+    g.fillStyle = 'rgba(190,180,160,0.5)';
+    g.beginPath(); g.moveTo(0, h); g.lineTo(X(0.16), h); g.lineTo(0, Y(0.07)); g.fill();
+    g.beginPath(); g.moveTo(w, h); g.lineTo(X(0.8), h); g.lineTo(w, Y(0.09)); g.fill();
+    g.fillRect(0, 0, w, Y(0.95));
+    if (o.uv) { g.fillStyle = o.uv; g.fillRect(X(0.925), 0, w, h); g.fillRect(0, Y(0.045), w, h); }
+    if (o.battens) o.battens.forEach(v => { g.fillStyle = 'rgba(110,100,85,0.5)'; g.fillRect(X(o.full ? 0.03 : 0.66), Y(v) - 4, X(o.full ? 0.97 : 0.34), 8); g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(X(o.full ? 0.04 : 0.67), Y(v) - 2, X(o.full ? 0.95 : 0.32), 3); });
+    if (o.reefs) o.reefs.forEach(v => { g.fillStyle = 'rgba(95,85,70,0.55)'; for (let u = 0.06; u < 0.95; u += 0.06) { g.beginPath(); g.arc(X(u), Y(v), 2.2, 0, 7); g.fill(); } g.fillStyle = 'rgba(190,180,160,0.6)'; g.fillRect(0, Y(v) - 7, X(0.06), 14); g.fillRect(X(0.94), Y(v) - 7, X(0.06), 14); });
+    if (o.text) { g.fillStyle = o.textCol; g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.fillText(o.text, X(0.5), Y(0.7)); }
+    g.fillStyle = 'rgba(120,110,95,0.6)'; g.fillRect(w - 3, 0, 3, h);
+  });
+}
+const compassTex = canvasTex(128, 128, (g, w) => {
+  g.fillStyle = '#16191c'; g.fillRect(0, 0, w, w); g.translate(64, 64);
+  for (let a = 0; a < 360; a += 10) { g.save(); g.rotate(a * D2R); g.fillStyle = '#e9e4d8'; g.fillRect(-1, -60, 2, a % 30 ? 7 : 13); g.restore(); }
+  g.fillStyle = '#ffb36b'; g.font = 'bold 26px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('N', 0, -32);
+  g.fillStyle = '#e9e4d8'; g.font = 'bold 18px sans-serif'; g.fillText('S', 0, 34); g.fillText('E', 34, 0); g.fillText('W', -34, 0);
+});
+
+const std = (o) => new THREE.MeshStandardMaterial(o);
+const M = {
+  gel: std({ color: 0xf2f1ec, roughness: 0.3 }),
+  deck: std({ map: deckTex, roughness: 0.85 }),
+  metal: std({ color: 0xd8dde2, roughness: 0.22, metalness: 0.95 }),
+  alu: std({ color: 0xbcc3c9, roughness: 0.42, metalness: 0.75 }),
+  dark: std({ color: 0x15181b, roughness: 0.55 }),
+  glass: std({ color: 0x0a0f13, roughness: 0.06, metalness: 0.5 }),
+  wire: std({ color: 0x9ea6ad, roughness: 0.35, metalness: 0.85 }),
+  rope: std({ color: 0xe8e3d6, roughness: 0.9 }),
+  ropeR: std({ color: 0xb4412f, roughness: 0.9 }), ropeB: std({ color: 0x2c5b8c, roughness: 0.9 }),
+  anti: std({ color: new THREE.Color().setRGB(0.09, 0.025, 0.028), roughness: 0.85 }),
+  antiB: std({ color: 0x111214, roughness: 0.85 }),
+  interior: std({ color: 0x3a2618, roughness: 0.9, side: THREE.BackSide }),
+  orange: std({ color: 0xe0592a, roughness: 0.6 }),
+  leather: std({ color: 0x1b1a19, roughness: 0.65 }),
+  compass: std({ map: compassTex, roughness: 0.4 }),
+  varnish: std({ color: 0x6b3a1a, roughness: 0.22 }),
+  brass: std({ color: 0xc9a24a, roughness: 0.3, metalness: 0.9 }),
+  bronze: std({ color: 0x8a6a3c, roughness: 0.38, metalness: 0.85 }),
+  dome: std({ color: 0x223344, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.25 }),
+  solar: std({ color: 0x0f1a2e, roughness: 0.15, metalness: 0.4 }),
+  rubber: std({ color: 0x5a5f63, roughness: 0.8 }),
+  ttR: std({ color: 0xd8322a, roughness: 0.8, side: THREE.DoubleSide }), ttG: std({ color: 0x2aa84a, roughness: 0.8, side: THREE.DoubleSide }),
+};
+const sharedMats = new Set(Object.values(M));
+const teakCache = {};
+function teakMat(ru, rv) {
+  const k = ru.toFixed(1) + '_' + rv.toFixed(1);
+  if (!teakCache[k]) { const t = teakTex.clone(); t.needsUpdate = true; t.repeat.set(ru, rv); teakCache[k] = std({ map: t, roughness: 0.78 }); sharedMats.add(teakCache[k]); }
+  return teakCache[k];
+}
+function mesh(g, m, parent = yacht, cast = true) { const o = new THREE.Mesh(g, m); o.castShadow = cast; o.receiveShadow = true; parent.add(o); return o; }
+function box(w, h, d, m, x, y, z, parent = yacht, cast = true) { const o = mesh(new THREE.BoxGeometry(w, h, d), m, parent, cast); o.position.set(x, y, z); return o; }
+const teakBox = (w, h, d, x, y, z, p = yacht) => box(w, h, d, teakMat(Math.max(w, 0.1) / 0.55, Math.max(d, 0.1) / 0.55), x, y, z, p);
+const CYL = new THREE.CylinderGeometry(1, 1, 1, 8, 1, false), UPV = new THREE.Vector3(0, 1, 0), _rv = new THREE.Vector3();
+function setRod(m, a, b, r) { _rv.subVectors(b, a); const L = _rv.length() || 1e-4; m.position.copy(a).addScaledVector(_rv, 0.5); m.quaternion.setFromUnitVectors(UPV, _rv.divideScalar(L)); m.scale.set(r, L, r); }
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+function rod(a, b, r, m, parent = yacht, cast = false) { const o = new THREE.Mesh(CYL, m); o.castShadow = cast; setRod(o, V(...a), V(...b), r); parent.add(o); return o; }
+function tube(pts, r, m, parent = yacht, cast = false) {
+  const c = new THREE.CatmullRomCurve3(pts.map(p => V(...p)), false, 'centripetal');
+  return mesh(new THREE.TubeGeometry(c, Math.max(8, pts.length * 10), r, 6, false), m, parent, cast);
+}
+function winch(x, y, z, s = 1, parent = yacht, bronze = false) {
+  const g = new THREE.Group(); g.position.set(x, y, z); g.scale.setScalar(s); parent.add(g);
+  mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.04, 20), bronze ? M.bronze : M.alu, g).position.y = 0.02;
+  mesh(new THREE.CylinderGeometry(0.068, 0.075, 0.11, 20), bronze ? M.bronze : M.metal, g).position.y = 0.095;
+  if (bronze) for (let k = 0; k < 3; k++) mesh(new THREE.TorusGeometry(0.072, 0.004, 4, 24), M.brass, g).position.y = 0.06 + k * 0.035, g.children[g.children.length - 1].rotation.x = Math.PI / 2;
+  mesh(new THREE.CylinderGeometry(0.05, 0.062, 0.05, 20), M.dark, g).position.y = 0.175;
+  return g;
+}
+function classicWheel(x, y, z, r, parent = yacht) { // varnished spoked wheel with turned handles and brass hub
+  const w = new THREE.Group(); w.position.set(x, y, z); parent.add(w);
+  const rim = mesh(new THREE.TorusGeometry(r, r * 0.05, 12, 72), M.varnish, w); rim.scale.z = 1.5;
+  for (const dz of [-1, 1]) mesh(new THREE.TorusGeometry(r, r * 0.012, 6, 72), M.brass, w).position.z = dz * r * 0.07;
+  const n = 10;
+  for (let k = 0; k < n; k++) {
+    const a = k / n * Math.PI * 2, c = Math.cos(a), s2 = Math.sin(a);
+    const sp = mesh(new THREE.CylinderGeometry(r * 0.018, r * 0.03, r * 0.85, 10), M.varnish, w); sp.position.set(c * r * 0.55, s2 * r * 0.55, 0); sp.rotation.z = a - Math.PI / 2;
+    const h1 = mesh(new THREE.CylinderGeometry(r * 0.028, r * 0.036, r * 0.17, 10), M.varnish, w); h1.position.set(c * r * 1.13, s2 * r * 1.13, 0); h1.rotation.z = a - Math.PI / 2;
+    mesh(new THREE.SphereGeometry(r * 0.04, 10, 8), M.varnish, w).position.set(c * r * 1.23, s2 * r * 1.23, 0);
+    mesh(new THREE.TorusGeometry(r * 0.03, r * 0.008, 5, 12), M.brass, w).position.set(c * r * 1.05, s2 * r * 1.05, 0), w.children[w.children.length - 1].rotation.set(Math.PI / 2, 0, a);
+  }
+  const hub = mesh(new THREE.CylinderGeometry(r * 0.15, r * 0.17, r * 0.22, 24), M.brass, w); hub.rotation.x = Math.PI / 2;
+  const cap = mesh(new THREE.SphereGeometry(r * 0.1, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.brass, w); cap.rotation.x = Math.PI / 2; cap.position.z = r * 0.11;
+  mesh(new THREE.TorusGeometry(r * 0.27, r * 0.03, 8, 32), M.varnish, w);
+  return w;
+}
+function dialTex(draw) { // analog brass-bezel instrument face, redrawn live
+  const c = document.createElement('canvas'); c.width = c.height = 256; const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return { c, g: c.getContext('2d'), t, draw };
+}
+function dialFace(g, lab) {
+  const W = 256, cx = 128; g.clearRect(0, 0, W, W);
+  const gr = g.createRadialGradient(cx, cx - 30, 10, cx, cx, 128); gr.addColorStop(0, '#f6efdc'); gr.addColorStop(1, '#d9ccad'); g.fillStyle = gr; g.beginPath(); g.arc(cx, cx, 127, 0, 7); g.fill();
+  g.fillStyle = '#2a2620'; g.font = '600 18px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; if (lab) g.fillText(lab, cx, cx + 52);
+}
+function dialTicks(g, a0, a1, n, major, labels) {
+  const cx = 128; g.strokeStyle = '#2a2620';
+  for (let k = 0; k <= n; k++) { const a = a0 + (a1 - a0) * k / n, M2 = k % major === 0; g.lineWidth = M2 ? 3 : 1.5; const r0 = M2 ? 96 : 104; g.beginPath(); g.moveTo(cx + Math.sin(a) * r0, cx - Math.cos(a) * r0); g.lineTo(cx + Math.sin(a) * 116, cx - Math.cos(a) * 116); g.stroke(); if (M2 && labels) { g.fillStyle = '#2a2620'; g.font = '600 19px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(labels(k / major), cx + Math.sin(a) * 78, cx - Math.cos(a) * 78); } }
+}
+function dialNeedle(g, a, len, col, w) { const cx = 128; g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(cx - Math.sin(a) * 18, cx + Math.cos(a) * 18); g.lineTo(cx + Math.sin(a) * len, cx - Math.cos(a) * len); g.stroke(); g.fillStyle = '#b08a3a'; g.beginPath(); g.arc(cx, cx, 8, 0, 7); g.fill(); }
+function brassDial(pos, normal, r, D, parent = yacht) {
+  const g = new THREE.Group(); g.position.copy(pos); g.lookAt(pos.clone().add(normal)); parent.add(g);
+  mesh(new THREE.CylinderGeometry(r * 1.15, r * 1.2, r * 0.35, 32), M.brass, g, false).rotation.x = Math.PI / 2;
+  const fm = std({ map: D.t, emissiveMap: D.t, emissive: 0x000000, roughness: 0.35 }); fm.userData.lk = 0.05;
+  const f = mesh(new THREE.CircleGeometry(r, 40), fm, g, false); f.position.z = r * 0.18;
+  const gl = mesh(new THREE.SphereGeometry(r * 1.02, 24, 6, 0, Math.PI * 2, 0, 0.5), std({ color: 0xffffff, roughness: 0.02, metalness: 0.1, transparent: true, opacity: 0.12 }), g, false); gl.rotation.x = Math.PI / 2; gl.position.z = r * 0.02;
+  return fm;
+}
+function wheel(x, y, z, r, parent = yacht) {
+  const w = new THREE.Group(); w.position.set(x, y, z); parent.add(w);
+  mesh(new THREE.TorusGeometry(r, r * 0.044, 10, 56), M.leather, w);
+  for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; rod([0, 0, 0], [Math.cos(a) * r * 0.98, Math.sin(a) * r * 0.98, 0], r * 0.022, M.metal, w, true); }
+  const hub = mesh(new THREE.CylinderGeometry(r * 0.1, r * 0.1, r * 0.24, 16), M.metal, w); hub.rotation.x = Math.PI / 2;
+  return w;
+}
+function binnacle(x, sole, z, top, compass) {
+  rod([x, sole, z], [x, top, z], 0.065, M.gel, yacht, true);
+  box(0.2, 0.03, 0.2, M.metal, x, sole + 0.02, z);
+  mesh(new THREE.CylinderGeometry(0.12, 0.13, 0.08, 24), M.dark).position.set(x, top + 0.04, z);
+  let card = null;
+  if (compass) {
+    card = mesh(new THREE.CircleGeometry(0.1, 32), M.compass, yacht, false); card.rotation.order = 'YXZ'; card.position.set(x, top + 0.085, z);
+    mesh(new THREE.SphereGeometry(0.11, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.dome, yacht, false).position.set(x, top + 0.08, z);
+  }
+  tube([[x - 0.2, top - 0.22, z + 0.02], [x - 0.17, top + 0.18, z - 0.06], [x, top + 0.24, z - 0.08], [x + 0.17, top + 0.18, z - 0.06], [x + 0.2, top - 0.22, z + 0.02]], 0.014, M.metal);
+  return card;
+}
+
+// ---------- hull: lofted from sheer, half-beam and keel-line functions; painted stripes in the shader
+function hullGeometry(H) {
+  const S = 72, R = 30, pos = [], sh = [], idx = [], zOf = t => H.z0 + t * H.loa;
+  const strip = (ptf, side) => {
+    const b0 = pos.length / 3;
+    for (let i = 0; i <= S; i++) { const t = i / S, z = zOf(t), fb = H.sheer(t); for (let j = 0; j <= R; j++) { const [x, y] = ptf(t, j / R); pos.push(side * x, y, z); sh.push(fb); } }
+    for (let i = 0; i < S; i++) for (let j = 0; j < R; j++) {
+      const a = b0 + i * (R + 1) + j, b = a + 1, c = a + R + 1, d = c + 1;
+      if (side > 0) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
+    }
+  };
+  const parts = H.chine ? [(t, s) => H.bottom(t, s), (t, s) => H.top(t, s)] : [(t, s) => H.pt(t, s)];
+  for (const f of parts) for (const side of [1, -1]) strip(f, side);
+  // transom
+  const all = s => H.chine ? (s < 0.5 ? H.bottom(1, s * 2) : H.top(1, s * 2 - 1)) : H.pt(1, s);
+  const fb = H.sheer(1), yk = H.keelY(1), zc = zOf(1) + (H.transomRake || 0) * 0, C = pos.length / 3; pos.push(0, (fb + yk) / 2, zc); sh.push(fb);
+  const ring = [];
+  for (let j = 0; j <= 2 * R; j++) { const [x, y] = all(j / (2 * R)); ring.push([x, y]); }
+  const tS = pos.length / 3; ring.forEach(([x, y]) => { pos.push(x, y, zc + (H.transomRake || 0) * (y - yk)); sh.push(fb); });
+  const tP = pos.length / 3; ring.forEach(([x, y]) => { pos.push(-x, y, zc + (H.transomRake || 0) * (y - yk)); sh.push(fb); });
+  for (let j = 0; j < 2 * R; j++) { idx.push(C, tS + j, tS + j + 1); idx.push(C, tP + j + 1, tP + j); }
+  idx.push(C, tS + 2 * R, tP + 2 * R);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aSheer', new THREE.Float32BufferAttribute(sh, 1));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+function hullMaterial(o) { // top/cove/boot/bottom colours (linear), boot band heights, cove offsets below sheer; o.alu adds welded plate detail
+  const m = std({ color: 0xffffff, roughness: o.rough, metalness: o.metal || 0 });
+  const v3 = c => `vec3(${c.map(x => x.toFixed(4)).join(',')})`;
+  const coves = (o.coves || []).map(([a, b]) => `c=mix(c,${v3(o.cove)},smoothstep(${a}-fw,${a},dS)*(1.0-smoothstep(${b},${b}+fw,dS)));`).join('\n');
+  const alu = o.alu ? `
+      vec3 P=vLP; float fz=max(fwidth(P.z),1e-4), fy=max(fwidth(P.y),1e-4);
+      float br=hn(vec2(P.z*0.35,P.y*60.0))*0.6+hn(vec2(P.z*1.7,P.y*14.0))*0.4;
+      float dz=abs(fract(P.z/2.35+0.31)-0.5)*2.35, dy=min(abs(P.y-0.82),abs(P.y-(vSh-0.62)));
+      float seam=max(1.0-smoothstep(0.004,0.004+fz*1.5,dz),1.0-smoothstep(0.004,0.004+fy*1.5,dy))*step(0.06,P.y);
+      float bead=max(1.0-smoothstep(0.0,0.02+fz,dz),1.0-smoothstep(0.0,0.02+fy,dy))*step(0.06,P.y);
+      float wl=(1.0-smoothstep(0.12,0.4,P.y))*smoothstep(0.05,0.1,P.y);
+      float streak=smoothstep(0.55,0.95,hn(vec2(P.z*2.6,1.3)))*smoothstep(vSh-0.05,vSh-1.1,P.y)*smoothstep(0.3,0.9,P.y)*(0.6+0.4*hn(vec2(P.z*9.0,P.y*2.0)));
+      c*=0.9+0.16*br; c=mix(c,c*0.62,seam*0.75); c=mix(c,c*1.08,bead*0.4*(1.0-seam));
+      c=mix(c,c*vec3(0.72,0.74,0.62),wl*0.75); c=mix(c,c*vec3(0.86,0.86,0.84),streak*0.5);
+      aluR=(br-0.5)*0.14+seam*0.3+wl*0.25+streak*0.12;` : '';
+  m.onBeforeCompile = s => {
+    s.vertexShader = 'attribute float aSheer; varying float vLY; varying float vSh; varying vec3 vLP;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLY=position.y; vSh=aSheer; vLP=position;');
+    s.fragmentShader = `varying float vLY; varying float vSh; varying vec3 vLP;
+      float hh(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+      float hn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hh(i),hh(i+vec2(1,0)),f.x),mix(hh(i+vec2(0,1)),hh(i+vec2(1,1)),f.x),f.y); }
+      ` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      float fw=max(fwidth(vLY),1e-4)*1.2, dS=vSh-vLY, aluR=0.0;
+      vec3 c=${v3(o.top)};
+      ${alu}
+      ${coves}
+      ${o.boot ? `c=mix(c,${v3(o.boot)},1.0-smoothstep(${o.bootHi}-fw,${o.bootHi},vLY));` : ''}
+      float bot=1.0-smoothstep(${o.bootLo},${o.bootLo}+fw,vLY);
+      c=mix(c,${v3(o.bottom)},bot);
+      diffuseColor.rgb=c;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=clamp(roughnessFactor+aluR*(1.0-bot)+bot*0.5,0.04,1.0);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor*=1.0-bot;');
+  };
+  m.customProgramCacheKey = () => 'hull2' + JSON.stringify(o);
+  return m;
+}
+function deckMesh(H, holes, mat, lift = 0.004) {
+  const sh = new THREE.Shape(), N = 56, zOf = t => H.z0 + t * H.loa;
+  for (let i = 0; i <= N; i++) { const t = i / N; const x = Math.max(0.001, H.halfBeam(t) - 0.005); i ? sh.lineTo(x, -zOf(t)) : sh.moveTo(0.001, -zOf(0)); }
+  for (let i = N; i >= 0; i--) { const t = i / N; sh.lineTo(-Math.max(0.001, H.halfBeam(t) - 0.005), -zOf(t)); }
+  for (const [x0, x1, z0, z1] of holes) { const p = new THREE.Path(); p.moveTo(x0, -z0); p.lineTo(x0, -z1); p.lineTo(x1, -z1); p.lineTo(x1, -z0); p.closePath(); sh.holes.push(p); }
+  const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI / 2);
+  const P = g.attributes.position; for (let k = 0; k < P.count; k++) P.setY(k, H.sheer((P.getZ(k) - H.z0) / H.loa) + lift);
+  g.computeVertexNormals(); return mesh(g, mat);
+}
+function toeRail(H, r, mat, inset = 0.025) {
+  const zOf = t => H.z0 + t * H.loa;
+  for (const s of [1, -1]) { const pts = []; for (let i = 1; i <= 48; i++) { const t = 0.012 + i / 48 * 0.988; pts.push([s * (H.halfBeam(t) - inset), H.sheer(t) + r * 1.2, zOf(t)]); } tube(pts, r, mat); }
+  const tp = []; for (let j = 0; j <= 12; j++) { const x = lerp(-1, 1, j / 12) * (H.halfBeam(1) - inset); tp.push([x, H.sheer(1) + r * 1.2, zOf(1) - 0.02]); } tube(tp, r, mat);
+}
+// lofted deckhouse / coachroof
+function coachroof(o) {
+  const camb = (x, w) => o.camber * (1 - (x / w) ** 2);
+  const cBase = s => { const z = lerp(o.zF, o.zA, s); return [o.wb(z), o.base(z) - 0.01, z]; };
+  const cTop = s => { const z = lerp(o.zF + o.rake, o.zA - (o.aftRake || 0), s); return [o.wt(z), o.roof, z]; };
+  const roofY = (x, z) => o.roof + camb(x, o.wt(z));
+  const K = 16, C = 10, pos = [], idx = [];
+  const add = (x, y, z) => { pos.push(x, y, z); return pos.length / 3 - 1; };
+  for (const s of [1, -1]) {
+    const b0 = pos.length / 3;
+    for (let i = 0; i <= K; i++) { const b = cBase(i / K), t = cTop(i / K); add(s * b[0], b[1], b[2]); add(s * t[0], t[1], t[2]); }
+    for (let i = 0; i < K; i++) { const bi = b0 + i * 2, ti = bi + 1, b1 = bi + 2, t1 = bi + 3; if (s > 0) idx.push(bi, ti, b1, ti, t1, b1); else idx.push(bi, b1, ti, ti, b1, t1); }
+  }
+  const r0 = pos.length / 3;
+  for (let i = 0; i <= K; i++) { const t = cTop(i / K); for (let c = 0; c <= C; c++) { const x = lerp(-t[0], t[0], c / C); add(x, o.roof + camb(x, t[0]), t[2]); } }
+  for (let i = 0; i < K; i++) for (let c = 0; c < C; c++) { const a = r0 + i * (C + 1) + c, b = a + C + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  for (const end of [0, 1]) {
+    const f0 = pos.length / 3, b = cBase(end), t = cTop(end);
+    for (let c = 0; c <= C; c++) { const u = lerp(-1, 1, c / C); add(u * b[0], b[1], b[2]); add(u * t[0], o.roof + camb(u * t[0], t[0]), t[2]); }
+    if (end === 1 && o.openAft) break;
+    for (let c = 0; c < C; c++) { const bc = f0 + c * 2, tc = bc + 1, b1 = bc + 2, t1 = bc + 3; if (end === 0) idx.push(bc, tc, b1, tc, t1, b1); else idx.push(bc, b1, tc, tc, b1, t1); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  mesh(g, o.mat);
+  const winMesh = (pts, mat = o.winMat || M.glass) => { const g = new THREE.BufferGeometry(); const p = [], ix = []; pts.forEach(([a, b]) => p.push(...a, ...b)); for (let i = 0; i < pts.length - 1; i++) { const a = i * 2; ix.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); g.computeVertexNormals(); return mesh(g, mat, yacht, false); };
+  const sidePt = (s, sd, h) => { const b = cBase(s), t = cTop(s); return [sd * lerp(b[0], t[0], h) + sd * 0.008, lerp(b[1], t[1], h), lerp(b[2], t[2], h)]; };
+  for (const sd of [1, -1]) for (const [s0, s1, lo0, lo1, hi] of (o.windows || [])) {
+    const pts = []; for (let k = 0; k <= 10; k++) { const s = lerp(s0, s1, k / 10), lo = lerp(lo0, lo1, k / 10); const a = sidePt(s, sd, lo), b = sidePt(s, sd, hi); pts.push(sd > 0 ? [a, b] : [b, a]); }
+    winMesh(pts);
+  }
+  const b = cBase(0), t = cTop(0);
+  for (const [u0, u1, h0, h1] of (o.front || [])) {
+    const pts = []; for (let k = 0; k <= 4; k++) { const u = lerp(u0, u1, k / 4); const a = [u * lerp(b[0], t[0], h0), lerp(b[1], o.roof, h0) + 0.004, lerp(b[2], t[2], h0) - 0.008], c = [u * lerp(b[0], t[0], h1), lerp(b[1], o.roof, h1) + 0.004, lerp(b[2], t[2], h1) - 0.008]; pts.push([a, c]); }
+    winMesh(pts);
+  }
+  return { cBase, cTop, roofY, camb };
+}
+function guardrails(H, o) { // stanchions, lifelines, pulpit, pushpit
+  const zOf = t => H.z0 + t * H.loa, ph = o.h;
+  for (const sd of [1, -1]) {
+    const P = t => [sd * (H.halfBeam(t) - o.inset), H.sheer(t) + ph, zOf(t)];
+    if (o.pulpit) {
+      const [t0, t1] = o.pulpit;
+      tube([[sd * (H.halfBeam(t1) - o.inset), H.sheer(t1) + 0.02, zOf(t1)], P(t1), [sd * (H.halfBeam((t0 + t1) / 2) - o.inset), H.sheer((t0 + t1) / 2) + ph, zOf((t0 + t1) / 2)], [sd * o.pulpitGap, H.sheer(t0) + ph, zOf(t0)], [sd * o.pulpitGap, H.sheer(t0) + 0.02, zOf(t0)]], 0.014 * o.s, M.metal);
+      rod([sd * (H.halfBeam((t0 + t1) / 2) - o.inset), H.sheer((t0 + t1) / 2), zOf((t0 + t1) / 2)], P((t0 + t1) / 2), 0.013 * o.s, M.metal);
+    }
+    for (const t of o.st) rod([sd * (H.halfBeam(t) - o.inset + 0.01), H.sheer(t), zOf(t)], P(t), 0.013 * o.s, M.metal, yacht, true);
+    for (const f of o.lines) tube([o.pulpit ? o.pulpit[1] : o.st[0], ...o.st, o.push[0]].map(t => { const p = P(t); p[1] = H.sheer(t) + ph * f; return p; }), 0.0045 * o.s, M.wire);
+    const [pa, pb] = o.push, pp = [[sd * (H.halfBeam(pa) - o.inset), H.sheer(pa) + ph * 1.08, zOf(pa)], [sd * (H.halfBeam(pb) - o.inset - 0.02), H.sheer(pb) + ph * 1.08, zOf(pb)], [sd * (H.halfBeam(1) - 0.2), H.sheer(1) + ph * 1.08, zOf(1) - 0.05], [sd * o.pushGap, H.sheer(1) + ph * 1.08, zOf(1) - 0.05]];
+    tube(pp, 0.015 * o.s, M.metal);
+    pp.forEach(p => rod([p[0], H.sheer(Math.min(1, (p[2] - H.z0) / H.loa)), p[2]], p, 0.014 * o.s, M.metal));
+  }
+}
+
+
+// ---------- live helm electronics (canvas screens)
+function screenMesh(w, h, pw, ph, parent = yacht) {
+  const c = document.createElement('canvas'); c.width = pw; c.height = ph;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: 0xbbbbbb }));
+  parent.add(m); return { m, c, g: c.getContext('2d'), tex, w: pw, h: ph };
+}
+const INST = { night: false };
+function instPal() { return INST.night ? { bg: '#060303', fg: '#d2402c', dim: '#6a1d14', acc: '#d2402c', lab: '#8a2a1c' } : { bg: '#0b1016', fg: '#eef3f6', dim: '#3a4652', acc: '#58c4ff', lab: '#8fa3b3' }; }
+function trueWind(b) { const a = b.awa * D2R, x = b.aws * Math.cos(a) - Math.max(0, b.u), y = b.aws * Math.sin(a); return { tws: Math.hypot(x, y), twa: Math.atan2(y, x) * R2D }; }
+function drawWindInst(S, b) {
+  const g = S.g, W = S.w, H = S.h, P = instPal(), cx = W / 2, cy = H / 2 + 6, r = W * 0.4;
+  g.fillStyle = P.bg; g.fillRect(0, 0, W, H);
+  g.lineWidth = 9; g.strokeStyle = INST.night ? '#5a1a12' : '#b8322c'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2 - 1.05, -Math.PI / 2 - 0.35); g.stroke();
+  g.strokeStyle = INST.night ? '#5a1a12' : '#2fa04a'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2 + 0.35, -Math.PI / 2 + 1.05); g.stroke();
+  g.strokeStyle = P.fg; g.lineWidth = 2;
+  for (let k = 0; k < 36; k++) { const a = k / 36 * Math.PI * 2, l = k % 3 ? 6 : 12; g.beginPath(); g.moveTo(cx + Math.sin(a) * r, cy - Math.cos(a) * r); g.lineTo(cx + Math.sin(a) * (r - l), cy - Math.cos(a) * (r - l)); g.stroke(); }
+  const a = b.awa * D2R; g.strokeStyle = P.acc; g.lineWidth = 6; g.beginPath(); g.moveTo(cx - Math.sin(a) * r * 0.15, cy + Math.cos(a) * r * 0.15); g.lineTo(cx + Math.sin(a) * (r - 4), cy - Math.cos(a) * (r - 4)); g.stroke();
+  g.fillStyle = P.fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '600 34px Outfit, sans-serif'; g.fillText((b.aws * 1.94384).toFixed(1), cx, cy + 20);
+  g.font = '500 15px Outfit, sans-serif'; g.fillStyle = P.lab; g.fillText('AWS kn', cx, cy + 46); g.textAlign = 'left'; g.fillText('AWA', 8, 16); g.textAlign = 'right'; g.fillStyle = P.fg; g.fillText(Math.round(Math.abs(b.awa)) + '°' + (b.awa >= 0 ? 'S' : 'P'), W - 8, 16);
+}
+function drawNumInst(S, label, val, unit, sub) {
+  const g = S.g, W = S.w, H = S.h, P = instPal();
+  g.fillStyle = P.bg; g.fillRect(0, 0, W, H); g.fillStyle = P.lab; g.font = '500 17px Outfit, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(label, 10, 9);
+  g.textAlign = 'right'; g.fillText(unit, W - 10, 9);
+  g.fillStyle = P.fg; g.font = '600 72px Outfit, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(val, W / 2, H / 2 + 6);
+  if (sub) { g.fillStyle = P.lab; g.font = '500 16px Outfit, sans-serif'; g.textBaseline = 'bottom'; g.fillText(sub, W / 2, H - 7); }
+  g.strokeStyle = P.dim; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+}
+function drawPilot(S, b) {
+  const g = S.g, W = S.w, H = S.h, P = instPal(), on = typeof opt !== 'undefined' && opt.helm;
+  g.fillStyle = P.bg; g.fillRect(0, 0, W, H); g.fillStyle = on ? P.acc : P.lab; g.font = '600 22px Outfit, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'top'; g.fillText(on ? 'AUTO' : 'STBY', W / 2, 10);
+  g.fillStyle = P.fg; g.font = '600 54px Outfit, sans-serif'; g.textBaseline = 'middle'; g.fillText(String(Math.round(on ? (opt.helmTarget + 360) % 360 : b.heading)).padStart(3, '0') + '°', W / 2, H / 2 + 8);
+  g.fillStyle = P.lab; g.font = '500 15px Outfit, sans-serif'; g.textBaseline = 'bottom'; g.fillText('HDG ' + String(Math.round(b.heading)).padStart(3, '0') + '°', W / 2, H - 8);
+}
+let _plotImg = null;
+function drawPlotter(S, b, trk, lowq) {
+  const g = S.g, W = S.w, H = S.h, P = instPal(), gw = lowq ? 56 : 96, gh = Math.round(gw * (H - 34) / W);
+  if (!_plotImg || _plotImg.width !== gw) { _plotImg = document.createElement('canvas'); _plotImg.width = gw; _plotImg.height = gh; }
+  const ig = _plotImg.getContext('2d'), id = ig.createImageData(gw, gh), range = 2600, mpp = range / gw, hd = b.heading * D2R, ch = Math.cos(hd), sh = Math.sin(hd);
+  const bx = gw / 2, by = gh * 0.68;
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+    const rx = (i + 0.5 - bx) * mpp, fw = (by - j - 0.5) * mpp; // right, forward in boat frame
+    const wx = b.x + sh * fw + ch * rx, wz = b.z - ch * fw + sh * rx, d = depthAt(wx, wz);
+    let c; if (d > 0) c = INST.night ? [70, 24, 14] : [214, 196, 150]; else if (d > -6) c = INST.night ? [40, 10, 8] : [150, 205, 228]; else if (d > -25) c = INST.night ? [26, 6, 5] : [92, 160, 205]; else c = INST.night ? [12, 3, 3] : [24, 74, 128];
+    const k = (j * gw + i) * 4; id.data[k] = c[0]; id.data[k + 1] = c[1]; id.data[k + 2] = c[2]; id.data[k + 3] = 255;
+  }
+  ig.putImageData(id, 0, 0); g.imageSmoothingEnabled = true; g.drawImage(_plotImg, 0, 0, W, H - 34);
+  const sx = W / range, ox = W / 2, oy = (H - 34) * 0.68;
+  if (trk.length > 1) { g.strokeStyle = INST.night ? '#a03020' : '#f2f2f2'; g.lineWidth = 2; g.setLineDash([5, 4]); g.beginPath(); trk.forEach((p, n) => { const dx = p[0] - b.x, dz = p[1] - b.z, rx = dx * ch + dz * sh, fw = dx * sh - dz * ch; const X = ox + rx * sx, Y = oy - fw * sx; n ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke(); g.setLineDash([]); }
+  g.strokeStyle = P.fg; g.globalAlpha = 0.5; g.lineWidth = 1.5; g.beginPath(); g.moveTo(ox, oy); g.lineTo(ox, 0); g.stroke(); g.globalAlpha = 1;
+  g.fillStyle = INST.night ? '#d2402c' : '#ffcc33'; g.beginPath(); g.moveTo(ox, oy - 11); g.lineTo(ox + 6, oy + 7); g.lineTo(ox, oy + 3); g.lineTo(ox - 6, oy + 7); g.closePath(); g.fill();
+  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(4, 4, 96, 22); g.fillStyle = P.fg; g.font = '500 14px Outfit, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText('1.4 NM  C-UP', 10, 15);
+  g.fillStyle = P.bg; g.fillRect(0, H - 34, W, 34); const dep = -depthAt(b.x, b.z, true);
+  const cells = [['SOG', (Math.max(0, b.u) * 1.94384).toFixed(1)], ['COG', String(Math.round((b.heading + Math.atan2(b.v || 0, Math.max(0.3, b.u)) * R2D + 360) % 360)).padStart(3, '0') + '°'], ['DPT', dep >= 59 ? '---' : dep.toFixed(1)]];
+  cells.forEach(([l, v], n) => { const x0 = n * W / 3; g.fillStyle = P.lab; g.font = '500 12px Outfit, sans-serif'; g.textAlign = 'left'; g.fillText(l, x0 + 6, H - 17); g.fillStyle = P.fg; g.font = '600 20px Outfit, sans-serif'; g.textAlign = 'right'; g.fillText(v, x0 + W / 3 - 6, H - 16); });
+}
+
+// ---------- small reusable fittings
+function roundRect(w, h, r) { const s = new THREE.Shape(), x = -w / 2, y = -h / 2; s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h); s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s; }
+function portlight(pos, normal, w, h, glassMat, frameMat) { // framed rounded window facing along normal
+  const g = new THREE.Group(); g.position.copy(pos); g.lookAt(pos.clone().add(normal)); yacht.add(g);
+  const fr = roundRect(w + 0.06, h + 0.06, Math.min(w, h) * 0.32), hole = roundRect(w, h, Math.min(w, h) * 0.28); fr.holes.push(hole);
+  const f = mesh(new THREE.ExtrudeGeometry(fr, { depth: 0.015, bevelEnabled: false }), frameMat, g, false);
+  const gl = mesh(new THREE.ShapeGeometry(roundRect(w, h, Math.min(w, h) * 0.28)), glassMat, g, false); gl.position.z = 0.004;
+  return g;
+}
+function textPlate(text, w, h, col, bg) {
+  const t = canvasTex(512, 128, (g, W, H) => { g.clearRect(0, 0, W, H); if (bg) { g.fillStyle = bg; g.fillRect(0, 0, W, H); } g.fillStyle = col; g.font = '600 74px Outfit, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, H / 2 + 4); });
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), std({ map: t, transparent: true, roughness: 0.5 }));
+}
+function makeFlag(pos, w, h, draw) { // waving flag that streams downwind
+  const piv = new THREE.Group(); piv.position.copy(pos); yacht.add(piv);
+  const g = new THREE.PlaneGeometry(w, h, 10, 5); g.translate(w / 2, -h / 2, 0); g.rotateY(-Math.PI / 2);
+  const t = canvasTex(128, 80, draw); const m = mesh(g, std({ map: t, side: THREE.DoubleSide, roughness: 0.8 }), piv, false);
+  return { piv, m, base: g.attributes.position.array.slice(), w };
+}
+function updateFlag(F, b, t) {
+  F.piv.rotation.y = -b.awa * D2R;
+  const P = F.m.geometry.attributes.position.array, k = Math.min(1, b.aws / 6);
+  for (let i = 0; i < P.length; i += 3) { const u = F.base[i + 2] / F.w; P[i] = Math.sin(u * 7 - t * (6 + b.aws)) * 0.06 * F.w * u * (0.4 + k); P[i + 1] = F.base[i + 1] - (1 - k) * u * u * F.w * 0.5; P[i + 2] = F.base[i + 2] * (0.75 + 0.25 * k); }
+  F.m.geometry.attributes.position.needsUpdate = true; F.m.geometry.computeVertexNormals();
+}
+
+// ---------- rig: mast, spreaders, wires, boom, sails with telltales, sheets, windex
+function buildRig(R) {
+  const S = R.scale || 1, W = (a, b, r = 0.0055 * S) => rod([a.x, a.y, a.z], [b.x, b.y, b.z], r, M.wire);
+  const mg = new THREE.CylinderGeometry(R.mastR * 0.78, R.mastR, R.top - R.base, 16); mg.scale(0.68, 1, 1);
+  mesh(mg, R.mastMat || M.alu).position.set(0, (R.top + R.base) / 2, R.mastZ);
+  box(0.12 * S, 0.14 * S, 0.36 * S, M.alu, 0, R.top + 0.04 * S, R.mastZ + 0.06 * S);
+  const spr = (k, s) => V(s * R.spreaders[k].half, R.spreaders[k].y, R.mastZ + R.spreaders[k].sweep);
+  R.spreaders.forEach((sp, k) => { for (const s of [1, -1]) { rod([s * 0.05 * S, sp.y, R.mastZ], [spr(k, s).x, sp.y, spr(k, s).z], 0.022 * S, M.alu, yacht, true); } box(0.12 * S, 0.04 * S, 0.1 * S, M.alu, 0, sp.y, R.mastZ); });
+  const head = V(0, R.top - 0.2 * S, R.mastZ), hound = V(0, R.hounds, R.mastZ - 0.07 * S), tack = V(...R.tack);
+  W(tack, hound, 0.0065 * S);
+  for (const s of [1, -1]) {
+    const ch = V(s * R.chain[0], R.chain[1], R.chain[2]);
+    let prev = ch; R.spreaders.forEach((sp, k) => { W(prev, spr(k, s)); prev = spr(k, s); }); W(prev, head);
+    W(ch, V(s * 0.05 * S, R.spreaders[0].y - 0.1 * S, R.mastZ));
+    if (R.spreaders.length > 2) for (let k = 1; k < R.spreaders.length; k++) W(spr(k - 1, s), V(s * 0.05 * S, R.spreaders[k].y - 0.1 * S, R.mastZ), 0.0045 * S);
+  }
+  if (R.backstay.split) { const sp = V(...R.backstay.split); W(V(0, R.top - 0.05 * S, R.mastZ + 0.2 * S), sp); for (const s of [1, -1]) W(sp, V(s * R.backstay.end[0], R.backstay.end[1], R.backstay.end[2])); }
+  else W(V(0, R.top - 0.05 * S, R.mastZ + 0.2 * S), V(...R.backstay.end), 0.007 * S);
+  if (R.inner) {
+    W(V(...R.inner.from), V(0, R.inner.to, R.mastZ - 0.06 * S)); const fl = V(...R.inner.from), tl = V(0, R.inner.to, R.mastZ); const f = fl.clone().lerp(tl, 0.035), t2 = fl.clone().lerp(tl, 0.86);
+    const tx = canvasTex(64, 256, (g, w, h) => { g.fillStyle = '#22385a'; g.fillRect(0, 0, w, h); g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 3; for (let y = -w; y < h + w; y += 14) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y + w * 0.9); g.stroke(); } g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 2; for (let y = -w; y < h + w; y += 14) { g.beginPath(); g.moveTo(0, y + 4); g.lineTo(w, y + 4 + w * 0.9); g.stroke(); } });
+    tx.repeat.set(1, 6); const L = f.distanceTo(t2), cg = new THREE.CylinderGeometry(0.03 * S, 0.075 * S, L, 14, 1);
+    const cm = mesh(cg, std({ map: tx, roughness: 0.85 }), yacht, true); cm.position.copy(f).add(t2).multiplyScalar(0.5); cm.quaternion.setFromUnitVectors(UPV, t2.clone().sub(f).normalize());
+  }
+  rod([0.03 * S, R.top + 0.1 * S, R.mastZ + 0.15 * S], [0.03 * S, R.top + 1.0 * S, R.mastZ + 0.15 * S], 0.006 * S, M.dark);
+  const windex = new THREE.Group(); windex.position.set(0, R.top + 0.12 * S, R.mastZ - 0.05 * S); windex.scale.setScalar(S); yacht.add(windex);
+  rod([0, 0, 0], [0, 0.3, 0], 0.005, M.dark, windex);
+  box(0.008, 0.008, 0.42, M.dark, 0, 0.32, 0.04, windex, false); box(0.004, 0.09, 0.12, M.ropeR, 0, 0.33, 0.21, windex, false);
+  const runners = R.runners ? [new THREE.Mesh(CYL, M.wire), new THREE.Mesh(CYL, M.wire)] : null; if (runners) runners.forEach(m => yacht.add(m));
+  // boom
+  const mainPivot = new THREE.Group(); mainPivot.position.set(0, 0, R.mastZ); yacht.add(mainPivot);
+  const bg = new THREE.CylinderGeometry(R.boomR, R.boomR, R.boomLen, 14); bg.scale(0.7, 1, 1); bg.rotateX(Math.PI / 2);
+  mesh(bg, R.boomMat || M.alu, mainPivot).position.set(0, R.boomY, R.boomLen / 2 + 0.08 * S);
+  box(0.09 * S, 0.1 * S, 0.12 * S, M.dark, 0, R.boomY, 0.1 * S, mainPivot);
+  box(0.07 * S, 0.13 * S, 0.1 * S, M.dark, 0, R.boomY, R.boomLen + 0.08 * S, mainPivot);
+  rod([0, R.base + 0.12 * S, 0.12 * S], [0, R.boomY - 0.06 * S, R.boomLen * 0.23], 0.024 * S, M.alu, mainPivot, true);
+  if (R.stack) { // sail bag (stack pack) on the boom and lazy jacks up to the mast
+    const sm = std({ color: R.stack, roughness: 0.9, side: THREE.DoubleSide }), L = R.boomLen * 0.92, z0 = 0.25 * S;
+    for (const sd of [1, -1]) { const g = new THREE.PlaneGeometry(L, 0.28 * S, 12, 1); const P = g.attributes.position; for (let k = 0; k < P.count; k++) { const u = (P.getX(k) + L / 2) / L; P.setY(k, P.getY(k) * (1 - 0.35 * u)); } g.rotateY(Math.PI / 2); const pm = mesh(g, sm, mainPivot); pm.position.set(sd * 0.17 * S, R.boomY + 0.17 * S, z0 + L / 2); pm.rotation.z = -sd * 0.18; }
+    box(0.3 * S, 0.04 * S, L, sm, 0, R.boomY + 0.05 * S, z0 + L / 2, mainPivot, false);
+    for (const sd of [1, -1]) { const top = [sd * 0.04 * S, R.lazyY, 0.12 * S], mid = [sd * 0.3 * S, R.boomY + (R.lazyY - R.boomY) * 0.45, R.boomLen * 0.4];
+      rod(top, mid, 0.004 * S, M.rope, mainPivot); rod(mid, [sd * 0.17 * S, R.boomY + 0.37 * S, R.boomLen * 0.22], 0.004 * S, M.rope, mainPivot); rod(mid, [sd * 0.17 * S, R.boomY + 0.3 * S, R.boomLen * 0.58], 0.004 * S, M.rope, mainPivot);
+      const mid2 = [sd * 0.25 * S, R.boomY + (R.lazyY - R.boomY) * 0.3, R.boomLen * 0.7]; rod(mid, mid2, 0.004 * S, M.rope, mainPivot); rod(mid2, [sd * 0.15 * S, R.boomY + 0.26 * S, R.boomLen * 0.85], 0.004 * S, M.rope, mainPivot); }
+  }
+  if (R.radar) { const ry = R.radar; box(0.12 * S, 0.05 * S, 0.55 * S, M.alu, 0, ry - 0.03 * S, R.mastZ - 0.3 * S); const rd = mesh(new THREE.CylinderGeometry(0.3 * S, 0.3 * S, 0.2 * S, 24), M.gel); rd.position.set(0, ry + 0.1 * S, R.mastZ - 0.6 * S); const dm = mesh(new THREE.SphereGeometry(0.3 * S, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.gel); dm.scale.y = 0.3; dm.position.set(0, ry + 0.2 * S, R.mastZ - 0.6 * S); box(0.1 * S, 0.06 * S, 0.06 * S, M.dark, 0, ry - 0.12 * S, R.mastZ - 0.12 * S); }
+  // sails
+  const sailMesh = (nu, nv, mat, parent) => {
+    const g = new THREE.BufferGeometry(), n = (nu + 1) * (nv + 1), pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), idx = [];
+    for (let v = 0; v <= nv; v++) for (let u = 0; u <= nu; u++) { const k = v * (nu + 1) + u; uv[k * 2] = u / nu; uv[k * 2 + 1] = v / nv; }
+    for (let v = 0; v < nv; v++) for (let u = 0; u < nu; u++) { const a = v * (nu + 1) + u, b = a + 1, c = a + nu + 1, d = c + 1; idx.push(a, b, c, b, d, c); }
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
+    const m = mesh(g, mat, parent); m.frustumCulled = false; m.userData = { nu, nv }; return m;
+  };
+  const mainSail = sailMesh(14, 24, R.mainMat, mainPivot);
+  const jibPivot = new THREE.Group(); jibPivot.position.copy(tack); yacht.add(jibPivot);
+  const jibSail = sailMesh(14, 22, R.jibMat, jibPivot);
+  const fs = hound.clone().sub(tack), luff = fs.length() * 0.96; fs.normalize();
+  const tells = [];
+  for (const v of [0.28, 0.52, 0.76]) for (const side of [1, -1]) {
+    const g = new THREE.PlaneGeometry(0.018 * S, 0.2 * S); g.rotateY(Math.PI / 2); g.translate(0, 0, 0.1 * S);
+    const m = new THREE.Mesh(g, side > 0 ? M.ttG : M.ttR); jibPivot.add(m); tells.push({ m, v, side, ph: Math.random() * 6 });
+  }
+  const mainSheet = [new THREE.Mesh(CYL, M.rope), new THREE.Mesh(CYL, M.rope)]; mainSheet.forEach(m => yacht.add(m));
+  const jibSheet = [new THREE.Mesh(CYL, M.ropeR), new THREE.Mesh(CYL, M.ropeR)]; jibSheet.forEach(m => yacht.add(m));
+  const travCar = box(0.1 * S, 0.05 * S, 0.09 * S, M.dark, 0, R.car.y + 0.025 * S, R.car.z);
+  box(R.car.half * 2 + 0.1 * S, 0.03 * S, 0.06 * S, M.alu, 0, R.car.y, R.car.z);
+  return { R, S, mainPivot, mainSail, jibPivot, jibSail, fs, luff, tells, mainSheet, jibSheet, travCar, windex, runners, hound };
+}
+const _q = new THREE.Quaternion(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+function updateSails(b, t) {
+  const G = BT.rig, R = G.R, S = G.S;
+  const reefM = [1, 0.8, 0.64][b.reef], reefJ = [1, 0.84, 0.69][b.reef];
+  G.mainPivot.rotation.y = b.boom * D2R; G.mainPivot.updateMatrix();
+  const press = Math.min(1, b.aws / 6), flutter = Math.min(1, b.aws / 3);
+  {
+    const { nu, nv } = G.mainSail.userData, P = G.mainSail.geometry.attributes.position.array, side = Math.sign(b.boom) || 1;
+    const foot = R.boomLen * 0.97, headY = R.boomY + 0.05 * S + (R.mainHead - R.boomY) * reefM;
+    const aoa = b.mainAoA, fill = smooth(1, 9, aoa), luff = 1 - smooth(-2, 7, aoa);
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+      const u = i / nu, v = j / nv, chord = foot * (1 - v) * (1 + (R.roach || 0.12) * v * (1 - v)) + R.headChord * v;
+      const y = lerp(R.boomY + 0.07 * S, headY, v) + (u * u * 0.05 * S), z = 0.09 * S + u * chord;
+      let x = side * 0.115 * chord * Math.sin(Math.PI * Math.pow(u, 0.75)) * fill * (0.55 + 0.45 * press) * (R.stack ? 0.08 + 0.92 * smooth(0.02, 0.22, v) : 0.3 + 0.7 * smooth(0, 0.22, v));
+      x += side * v * v * 0.1 * foot * u * fill;
+      x += luff * Math.sin(u * 7 - t * 22 / Math.sqrt(S) + v * 3) * 0.025 * foot * u * (0.4 + v) * flutter;
+      const k = (j * (nu + 1) + i) * 3; P[k] = x; P[k + 1] = y; P[k + 2] = z;
+    }
+    G.mainSail.geometry.attributes.position.needsUpdate = true; G.mainSail.geometry.computeVertexNormals();
+  }
+  _q.setFromAxisAngle(G.fs, b.jibAng * D2R); G.jibPivot.quaternion.copy(_q); G.jibPivot.updateMatrix();
+  const js = Math.sign(b.jibAng) || 1, jaoa = b.jibAoA + 3;
+  const { nu, nv } = G.jibSail.userData, JP = G.jibSail.geometry.attributes.position.array;
+  {
+    const fill = smooth(1, 8, jaoa), luff = 1 - smooth(-1, 7, jaoa), L = G.luff * reefJ, cz = R.jibFoot * reefJ, cy = R.jibClewY;
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+      const u = i / nu, v = j / nv;
+      const ly = G.fs.y * L * v, lz = G.fs.z * L * v, fy = lerp(cy, ly, v), fz = lerp(cz, lz, v);
+      const y = lerp(ly, fy, u) - Math.sin(u * Math.PI) * 0.03 * R.jibFoot * (1 - v), z = lerp(lz, fz, u), chord = (1 - v) * cz;
+      let x = js * 0.12 * chord * Math.sin(Math.PI * Math.pow(u, 0.7)) * fill * (0.6 + 0.4 * press) + js * v * 0.06 * R.jibFoot * u * fill;
+      x += luff * Math.sin(u * 8 - t * 26 / Math.sqrt(S) + v * 4) * 0.028 * R.jibFoot * u * (1 - v * 0.5) * flutter;
+      const k = (j * (nu + 1) + i) * 3; JP[k] = x; JP[k + 1] = y; JP[k + 2] = z;
+    }
+    G.jibSail.geometry.attributes.position.needsUpdate = true; G.jibSail.geometry.computeVertexNormals();
+    const lf = 1 - smooth(2, 8, jaoa), st = smooth(24, 36, jaoa);
+    for (const T of G.tells) {
+      const j = Math.round(T.v * nv), k = (j * (nu + 1) + 2) * 3, ww = T.side === -js;
+      T.m.position.set(JP[k] + T.side * 0.012 * S, JP[k + 1], JP[k + 2]);
+      const f = ww ? lf : st, w = Math.sin(t * 17 + T.ph) * 0.12;
+      T.m.rotation.set(ww ? w + f * Math.sin(t * 23 + T.ph) * 1.1 - f * 0.6 : w * 0.5 + f * 1.2, T.side * 0.15 + (ww ? f * Math.sin(t * 9 + T.ph) * 0.8 : 0), 0);
+    }
+  }
+  for (const r of BT.rudders) r.rotation.y = -b.rudder;
+  for (const w of BT.wheels) w.rotation.z = -b.rudder * 6;
+  if (BT.compass) BT.compass.rotation.set(-Math.PI / 2, b.heading * D2R, 0);
+  G.windex.rotation.y = -b.awa * D2R;
+  if (BT.spin) BT.spin.rotation.z += Math.min(0.5, b.aws * 0.03);
+  if (BT.flag) updateFlag(BT.flag, b, t);
+  if (BT.inst) BT.inst(b, t);
+  const lee = js;
+  const ck = nu * 3;
+  _a.set(JP[ck], JP[ck + 1], JP[ck + 2]).applyMatrix4(G.jibPivot.matrix);
+  _b.set(lee * R.jibLead[0], R.jibLead[1], R.jibLead[2]); _c.set(lee * R.jibWinch[0], R.jibWinch[1], R.jibWinch[2]);
+  setRod(G.jibSheet[0], _a, _b, 0.007 * S); setRod(G.jibSheet[1], _b, _c, 0.007 * S);
+  _a.set(0, R.boomY - 0.06 * S, R.sheetZ).applyMatrix4(G.mainPivot.matrix);
+  const cx = Math.max(-R.car.half, Math.min(R.car.half, _a.x * 0.8)); G.travCar.position.x = cx;
+  _b.set(cx, R.car.y + 0.05 * S, R.car.z);
+  setRod(G.mainSheet[0], _a.clone().setX(_a.x - 0.025 * S), _b.clone().setX(cx - 0.025 * S), 0.006 * S); setRod(G.mainSheet[1], _a.clone().setX(_a.x + 0.025 * S), _b.clone().setX(cx + 0.025 * S), 0.006 * S);
+  if (G.runners) { const ww = -(Math.sign(b.boom) || 1); [1, -1].forEach((s, i) => { const d = s === ww ? R.runners.tight : R.runners.slack; setRod(G.runners[i], G.hound, _a.set(s * d[0], d[1], d[2]), 0.007 * S); }); }
+}
+const navMat = glowMaterial();
+function navLights(bow, stern, top) {
+  yacht.add(glowPoints([
+    { x: -bow[0], y: bow[1], z: bow[2], c: [1, 0.1, 0.08], size: 5, mode: 0, per: 1, ph: 0 },
+    { x: bow[0], y: bow[1], z: bow[2], c: [0.1, 1, 0.3], size: 5, mode: 0, per: 1, ph: 0 },
+    { x: stern[0], y: stern[1], z: stern[2], c: [1, 0.95, 0.85], size: 5, mode: 0, per: 1, ph: 0 },
+    { x: 0, y: top[1], z: top[2], c: [1, 0.95, 0.85], size: 6, mode: 0, per: 1, ph: 0 },
+  ], navMat));
+}
+const BUILDERS = {};
+function setBoatModel(id) {
+  if (!BUILDERS[id]) id = 'cruiser';
+  yacht.traverse(o => { if (o.geometry && o.geometry !== CYL) o.geometry.dispose(); if (o.material && !sharedMats.has(o.material) && o.material !== navMat) o.material.dispose(); });
+  boat.remove(yacht); yacht = new THREE.Group(); boat.add(yacht);
+  BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id];
+  BT.rudders = BT.rudders || []; BT.wheels = BT.wheels || [];
+}

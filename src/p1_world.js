@@ -1,0 +1,295 @@
+// ---------- noise & rng
+const $ = id => document.getElementById(id);
+function mulberry(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function hash2(x, y, s) { let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1103515245) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; }
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi, s), b = hash2(xi + 1, yi, s), c = hash2(xi, yi + 1, s), d = hash2(xi + 1, yi + 1, s);
+  return (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v) * 2 - 1;
+}
+function fbm(x, y, s, o) { let t = 0, a = 0.5, f = 1, n = 0; for (let i = 0; i < o; i++) { t += a * vnoise(x * f, y * f, s + i * 17); n += a; a *= 0.5; f *= 2.03; } return t / n; }
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
+
+// ---------- maps
+const MAPS = {
+  adriatic: {
+    name: 'Adriatic islands', short: 'Pine hills, white villages, a warm sunrise',
+    intro: 'Before dawn among quiet islands. The breeze is light, the next island is a long way off, and there is nowhere you have to be.',
+    lat: 43.5, dec: 12, start: 4.65, vary: 0.35, style: 'med', fog: 1 / 19000, cover: [0.5, 0.66], windFrom: [290, 345],
+    wind: { base: 6.5, amp: 9.5, peak: 15, width: 3.6 }, swell: { from: 205, waves: [[118, 0.17, 0], [83, 0.11, 0.25]] },
+    water: { deep: [0.006, 0.03, 0.045], shallow: [0.035, 0.22, 0.22], sand: [0.42, 0.40, 0.32], sss: [0.02, 0.09, 0.08] },
+    chart: { land: [236, 222, 176], step: [0.12, 0.15, 0.2], coast: [92, 78, 52] },
+    islands: [
+      { name: 'Zora', x: 0, z: 0, R: 2600, asp: 2.1, rot: 0.5, peak: 185, village: 1, seed: 11 },
+      { name: 'Školjić', x: 6200, z: -4300, R: 460, asp: 1.5, rot: 1.2, peak: 26, seed: 23 },
+      { name: 'Galebica', x: 15500, z: -14500, R: 3400, asp: 2.6, rot: -0.4, peak: 255, village: 1, seed: 37 },
+      { name: 'Tiha', x: -21000, z: -7000, R: 2800, asp: 1.8, rot: 0.9, peak: 150, seed: 41 },
+      { name: 'Borova', x: 5000, z: 23500, R: 4300, asp: 3.0, rot: 0.25, peak: 320, village: 1, seed: 53 },
+      { name: 'Modra', x: -15000, z: 27500, R: 2000, asp: 1.5, rot: -1.0, peak: 120, seed: 67 },
+      { name: 'Sunčana', x: 32000, z: 7500, R: 3000, asp: 2.0, rot: 1.4, peak: 205, village: 1, seed: 79 },
+      { name: 'Lanterna', x: 27000, z: -32000, R: 950, asp: 1.4, rot: 0.3, peak: 58, seed: 83 },
+    ],
+  },
+  arctic: {
+    name: 'Arctic ice', short: 'Glaciers, huge icebergs, a sun that barely sets',
+    intro: 'Far north, at the end of summer. Glaciers spill into the sea, icebergs the size of villages drift past, and the sun only dips briefly below the horizon.',
+    lat: 77, dec: 7, start: 3.4, vary: 0.25, style: 'arctic', fog: 1 / 12500, cover: [0.4, 0.52], windFrom: [20, 75],
+    wind: { base: 8.5, amp: 3.5, peak: 14, width: 5 }, swell: { from: 230, waves: [[105, 0.11, 0], [76, 0.07, 0.3]] },
+    water: { deep: [0.005, 0.026, 0.03], shallow: [0.03, 0.15, 0.16], sand: [0.16, 0.16, 0.15], sss: [0.02, 0.1, 0.1] },
+    chart: { land: [238, 242, 245], step: [0.05, 0.04, 0.03], coast: [70, 80, 92] },
+    islands: [
+      { name: 'Isfjell', x: 0, z: 0, R: 4200, asp: 1.6, rot: 0.4, peak: 620, kind: 'mount', village: 1, seed: 101 },
+      { name: 'Kaldholmen', x: -7000, z: -5200, R: 750, asp: 1.3, rot: 1, peak: 70, kind: 'mount', seed: 107 },
+      { name: 'Nordtind', x: 16000, z: -22000, R: 5200, asp: 1.9, rot: -0.6, peak: 880, kind: 'mount', seed: 113 },
+      { name: 'Bjørnnes', x: -25000, z: -12000, R: 3800, asp: 2.2, rot: 0.8, peak: 540, kind: 'mount', seed: 127 },
+      { name: 'Hvitbreen', x: 9000, z: 25000, R: 6000, asp: 2.4, rot: 0.15, peak: 760, kind: 'mount', village: 1, seed: 131 },
+      { name: 'Storskjær', x: -18000, z: 21000, R: 1500, asp: 1.4, rot: -1, peak: 180, kind: 'mount', seed: 137 },
+      { name: 'Sørkapp', x: 32000, z: 4000, R: 3600, asp: 1.7, rot: 1.3, peak: 480, kind: 'mount', seed: 139 },
+    ],
+  },
+  tropic: {
+    name: 'Coral atolls', short: 'Turquoise lagoons, palms, steady trade winds',
+    intro: 'A ring of coral in a warm ocean. The trade wind is steady, the lagoons glow turquoise, and the next atoll is just a line of palms on the horizon.',
+    lat: 12, dec: 0, start: 5.2, vary: 0.4, style: 'tropic', fog: 1 / 24000, cover: [0.55, 0.64], windFrom: [75, 110],
+    wind: { base: 11.5, amp: 4, peak: 14, width: 4 }, swell: { from: 185, waves: [[150, 0.3, 0], [105, 0.18, 0.2]] },
+    water: { deep: [0.003, 0.028, 0.07], shallow: [0.05, 0.42, 0.44], sand: [0.78, 0.75, 0.62], sss: [0.02, 0.1, 0.12] },
+    chart: { land: [240, 232, 200], step: [0.1, 0.1, 0.12], coast: [120, 100, 60] },
+    islands: [
+      { name: 'Motu Ahi', x: 0, z: 0, R: 3800, asp: 1.5, rot: 0.3, peak: 4, kind: 'atoll', village: 1, seed: 201 },
+      { name: 'Iti', x: 7500, z: -6500, R: 700, asp: 1.3, rot: 0.5, peak: 4, kind: 'cay', seed: 239 },
+      { name: 'Hiva Iti', x: 19000, z: -13000, R: 3000, asp: 1.4, rot: -0.5, peak: 520, kind: 'volcano', village: 1, seed: 211 },
+      { name: 'Tavake', x: -22000, z: -9000, R: 4500, asp: 1.8, rot: 0.9, peak: 4, kind: 'atoll', seed: 223 },
+      { name: 'Rangi', x: 6000, z: 24000, R: 2500, asp: 1.3, rot: 0.2, peak: 380, kind: 'volcano', seed: 227 },
+      { name: 'Ava', x: -13000, z: 26000, R: 3000, asp: 2.0, rot: -1.1, peak: 4, kind: 'atoll', seed: 229 },
+      { name: 'Mahina', x: 31000, z: 9000, R: 4000, asp: 1.6, rot: 1.2, peak: 4, kind: 'atoll', village: 1, seed: 233 },
+    ],
+  },
+};
+// ---------- the mythic route: a long mainland coast to the north, episode islands to the south
+const MYTH_HARBOR = { x: 9500, r: 560 };
+function mythCoastZ(X) { return -6300 + 1700 * fbm(X / 8000, 3.3, 901, 3) + 520 * fbm(X / 1900, 7.7, 903, 3) - 900 * smooth(30000, 39000, X) - 11000 * smooth(37800, 42000, Math.abs(X)); }
+function coastH(X, Z) { // world-space height of the mainland
+  const cz = mythCoastZ(X), d = cz - Z;
+  // Laestrygonian harbour: a round basin behind a narrow mouth, ringed with cliffs
+  const hx = X - MYTH_HARBOR.x, hz = Z - (mythCoastZ(MYTH_HARBOR.x) - 950), hb = Math.hypot(hx, hz);
+  const chan = Math.abs(hx) < 85 + 25 * Math.sin(Z / 90) && Z < mythCoastZ(MYTH_HARBOR.x) + 40 && Z > mythCoastZ(MYTH_HARBOR.x) - 980;
+  if (d < 0 && !(hb < 1400 && d > -60)) return Math.max(-40, -1.4 + d * 0.06 + 2 * fbm(X / 300, Z / 300, 905, 2));
+  const det = fbm(X / 700, Z / 700, 907, 4), ridge = 1 - Math.abs(fbm(X / 3200, Z / 3200, 909, 4));
+  let h = 0.5 + 5.5 * smooth(0, 140, d) + d * 0.004 + 560 * smooth(300, 6200, d) * (0.35 + 0.75 * ridge * ridge) + 45 * det * smooth(80, 900, d);
+  const cl = smooth(0.12, 0.38, fbm(X / 2600, 1.7, 911, 3)); h += cl * 75 * smooth(-5, 160, d);
+  if (hb < 1500) { h += 190 * smooth(1350, 620, hb) * smooth(400, 620, hb + 0); if (hb < MYTH_HARBOR.r) h = -16 + 6 * smooth(MYTH_HARBOR.r * 0.6, MYTH_HARBOR.r, hb); }
+  { const pl = smooth(3600, 2200, Math.abs(X - 35200)) * smooth(2600, 1500, d); if (pl > 0) h = lerp(h, 0.6 + 4 * smooth(0, 260, d) + d * 0.012, pl); } // the plain of Troy
+  { const tx = X - 36200, tz = Z - (mythCoastZ(36200) - 900); h += 70 * Math.exp(-(tx * tx + tz * tz) / (2 * 420 * 420)) * smooth(-5, 60, d); } // the hill of Troy
+  if (chan) h = Math.min(h, -12);
+  if (d < 0) h = Math.min(h, Math.max(-40, -1.4 + d * 0.06));
+  return h;
+}
+MAPS.odyssey = {
+  name: 'The wine-dark sea', short: 'Homer\'s route home: Greek cities, giants, gods and monsters',
+  intro: 'Troy has fallen. The long way home to Ithaca runs west along a coast of temples and walled cities, past islands where gods, giants and monsters live. Take your time; the sea has kept others for years.',
+  lat: 38.5, dec: 4, start: 5.0, vary: 0.35, style: 'greek', fog: 1 / 17000, cover: [0.56, 0.7], windFrom: [345, 30],
+  wind: { base: 7.5, amp: 8, peak: 15, width: 3.8 }, swell: { from: 340, waves: [[110, 0.16, 0], [78, 0.1, 0.3]] },
+  water: { deep: [0.012, 0.016, 0.055], shallow: [0.04, 0.2, 0.26], sand: [0.48, 0.44, 0.34], sss: [0.03, 0.07, 0.1] },
+  chart: { land: [221, 196, 150], step: [0.06, 0.08, 0.1], coast: [96, 64, 34], sea: [[196, 182, 150], [214, 200, 168], [230, 218, 190]], bg: '#e9dcbc', ink: '#5a3a1a' },
+  chartBox: { x0: -42000, z0: -36000, size: 86000 }, chartH: (x, z) => z < -14900 && Math.abs(x) < 42000 ? coastH(x, z) : depthAt(x, z, true),
+  startPos: { x: 34600, z: -4300, h: 265 },
+  islands: [
+    { name: 'Lotus-eaters', x: 25500, z: 3600, R: 1700, asp: 1.7, rot: 0.3, peak: 34, seed: 301, myth: 'lotus', forest: 1.6 },
+    { name: 'Cyclops\' isle', x: 19800, z: 4300, R: 2300, asp: 1.35, rot: -0.4, peak: 420, kind: 'mount', seed: 307, myth: 'cyclops' },
+    { name: 'Goat island', x: 21600, z: 1250, R: 520, asp: 1.4, rot: 0.6, peak: 40, seed: 311, forest: 1.4 },
+    { name: 'Aeolia', x: 14600, z: 2400, R: 1250, asp: 1.15, rot: 0.2, peak: 150, kind: 'mesa', seed: 313, myth: 'aeolus' },
+    { name: 'Aeaea', x: 4200, z: 4100, R: 2100, asp: 1.5, rot: 0.8, peak: 230, seed: 317, myth: 'circe', forest: 2.2 },
+    { name: 'Sirens', x: -1300, z: 1400, R: 330, asp: 1.3, rot: 0.2, peak: 38, kind: 'mount', seed: 331, myth: 'sirens' },
+    { name: 'Sirens\' rocks', x: -200, z: 2350, R: 210, asp: 1.5, rot: 1.0, peak: 26, kind: 'mount', seed: 337, quiet: 1 },
+    { name: 'Siren reef', x: -2300, z: 2500, R: 240, asp: 1.2, rot: 0.4, peak: 22, kind: 'mount', seed: 347, quiet: 1 },
+    { name: 'Scylla\'s rock', x: -7200, z: -2900, R: 1450, asp: 1.5, rot: 0.1, peak: 460, kind: 'mount', seed: 349, myth: 'scylla' },
+    { name: 'Charybdis', x: -7000, z: 1250, R: 820, asp: 1.6, rot: -0.2, peak: 16, seed: 353, myth: 'charybdis' },
+    { name: 'Thrinacia', x: -12600, z: 4800, R: 2400, asp: 1.0, rot: 0.5, peak: 150, seed: 359, myth: 'helios', lobes: [3, 0.28] },
+    { name: 'Ogygia', x: -17800, z: 8600, R: 1800, asp: 1.3, rot: -0.6, peak: 170, seed: 367, myth: 'calypso', forest: 2.4 },
+    { name: 'Scheria', x: -24500, z: 3300, R: 3800, asp: 1.7, rot: 0.25, peak: 310, seed: 373, myth: 'phaeacia', forest: 1.1 },
+    { name: 'Ithaca', x: -32200, z: -200, R: 2700, asp: 2.5, rot: 1.35, peak: 290, seed: 379, myth: 'ithaca', forest: 1.0 },
+  ].concat(Array.from({ length: 7 }, (_, i) => ({ name: '', coast: 1, x: -36000 + i * 12000, z: -9000, E: 6000, R: 4615, asp: 1, rot: 0, peak: 600, seed: 900 + i, kind: 'coast', forest: 0.9 }))),
+  places: [
+    { name: 'Troy', x: 36200, z: mythCoastZ(36200) - 900, R: 1500 }, { name: 'Ismaros', x: 30400, z: mythCoastZ(30400) - 700, R: 1200 },
+    { name: 'Telepylos', x: MYTH_HARBOR.x, z: mythCoastZ(MYTH_HARBOR.x) - 950, R: 900 },
+  ],
+  labels: [['THRACE', 31000, -11000], ['THE MAINLAND OF THE ACHAEANS', 0, -12000], ['EPIRUS', -30000, -11500], ['the wine-dark sea', 6000, 12000]],
+  episodes: [
+    { id: 'troy', name: 'Troy', x: 35600, z: -4600, r: 4000, text: 'Ten years of war end in smoke. The black ships are dragged into the sea, and the long road home begins.' },
+    { id: 'ismaros', name: 'Ismaros', x: 30400, z: -4200, r: 2600, text: 'The city of the Cicones. A raid here costs more men than it brings in plunder.' },
+    { id: 'lotus', name: 'The Lotus-eaters', x: 25500, z: 3600, r: 3000, lab: -1, text: 'A drowsy island. Whoever tastes the honey-sweet lotus forgets home and wants only to stay.' },
+    { id: 'cyclops', name: 'The Cyclops\' isle', x: 19800, z: 4300, r: 3600, lab: 1, text: 'Sheep graze above a cave large enough for a giant. The one-eyed shepherd does not welcome guests.' },
+    { id: 'aeolus', name: 'Aeolia', x: 14600, z: 2400, r: 2800, text: 'A floating island walled in unbreakable bronze, home of Aeolus, keeper of the winds.' },
+    { id: 'laes', name: 'Telepylos', x: MYTH_HARBOR.x, z: -5600, r: 2400, text: 'A perfect harbour between high cliffs, and the Laestrygonian giants waiting on top of them.' },
+    { id: 'circe', name: 'Aeaea', x: 4200, z: 4100, r: 3200, text: 'Smoke rises from a stone hall in the forest. The witch Circe lives here, among tame wolves and lions.' },
+    { id: 'sirens', name: 'The Sirens', x: -1300, z: 1800, r: 2600, text: 'A calm falls over the water near the flowering rocks. Sailors who listen to the song never sail on.' },
+    { id: 'scylla', name: 'Scylla and Charybdis', x: -7100, z: -700, r: 2800, text: 'A narrow strait: six-headed Scylla in her cliff on one side, the whirlpool Charybdis on the other.' },
+    { id: 'helios', name: 'Thrinacia', x: -12600, z: 4800, r: 3400, lab: 1, text: 'The island of the Sun. His golden cattle graze here, and they must not be touched.' },
+    { id: 'calypso', name: 'Ogygia', x: -17800, z: 8600, r: 3000, lab: 1, text: 'Calypso\'s island, far out in the sea: a cave hung with vines, cypress groves and soft meadows.' },
+    { id: 'phaeacia', name: 'Scheria', x: -24500, z: 3300, r: 4400, text: 'The Phaeacians, the great seafarers, with their harbour, palace and ships that need no helmsman.' },
+    { id: 'ithaca', name: 'Ithaca', x: -32200, z: -200, r: 3800, text: 'Rocky Ithaca, good for goats. After twenty years, home.' },
+  ],
+};
+let MAP = MAPS.adriatic, MAP_ID = 'adriatic';
+let ISL = [];
+const BERGS = []; // {x, z, r (collision), R, H}
+function islandH(I, lx, lz) {
+  if (I.kind === 'coast') { if (Math.abs(lx) > I.E + 1) return -40; return coastH(I.x + lx, I.z + lz); }
+  const c = Math.cos(I.rot), s = Math.sin(I.rot), sd = I.seed, k = I.kind || 'hill';
+  let u = (lx * c + lz * s) / I.R, w = (-lx * s + lz * c) / (I.R / I.asp);
+  u += fbm(u * 1.1, w * 1.1, sd, 4) * 0.42; w += fbm(u * 1.1 + 5.2, w * 1.1 + 1.3, sd + 50, 4) * 0.42;
+  let r = Math.sqrt(u * u + w * w);
+  if (I.lobes) r *= 1 + I.lobes[1] * Math.cos(I.lobes[0] * Math.atan2(w, u));
+  if (r > 1.7) return -40;
+  const det = fbm(u * 3.1, w * 3.1, sd + 99, 5);
+  if (k === 'atoll' || k === 'cay') {
+    const ringR = k === 'cay' ? 0.0 : 0.8, ring = k === 'cay' ? 1 - r / 0.55 : 1 - Math.abs(r - ringR) / 0.11;
+    const motu = smooth(-0.3, 0.05, fbm(u * 2.4, w * 2.4, sd + 500, 3)), pass = smooth(-0.3, -0.42, fbm(u * 1.3 + 9, w * 1.3, sd + 600, 2));
+    const floor = r < ringR ? -4.2 + 2.2 * det : Math.max(-40, -1.5 - (r - ringR) * (k === 'cay' ? 90 : 300));
+    if (ring <= 0) return floor;
+    const crest = lerp(-0.7 + 4.6 * (k === 'cay' ? 1 : motu), -4.4, k === 'cay' ? 0 : pass);
+    return Math.max(floor, lerp(Math.min(floor, -0.7), crest, smooth(0, 0.55, ring)));
+  }
+  const ridge = 1 - Math.abs(fbm(u * 1.9 + 3, w * 1.9, sd + 7, 4));
+  const cliff = smooth(0.15, 0.45, fbm(u * 2.2, w * 2.2, sd + 200, 3));
+  if (k === 'mesa') { // sheer-sided plateau
+    const e = (1 - r) * (0.8 + 0.25 * det);
+    if (e <= 0) return Math.max(-40, e * 700 - 3);
+    return I.peak * (0.82 + 0.18 * ridge) * smooth(0, 0.05, e) + 12 * det * smooth(0.05, 0.3, e) + 0.4;
+  }
+  if (k === 'mount') {
+    const rA = 1 - Math.abs(fbm(u * 1.6 + 3, w * 1.6, sd + 7, 5));
+    const e = (1 - r) * (0.8 + 0.3 * det) + 0.03 * det;
+    if (e <= 0) return Math.max(-40, e * 520 - 2);
+    return I.peak * Math.pow(Math.min(e / 0.8, 1.2), 0.85) * (0.2 + 0.95 * Math.pow(rA, 2.4)) + cliff * 35 * smooth(0, 0.04, e) + 6 * smooth(0, 0.03, e) + 0.4;
+  }
+  const e = (1 - r) * (0.78 + 0.32 * det) + 0.1 * ridge * Math.max(1 - r, 0) + 0.035 * det;
+  let h;
+  if (e <= 0) h = Math.max(-40, e * 420 - 1.2);
+  else h = I.peak * Math.pow(Math.min(e / 0.85, 1.2), k === 'volcano' ? 1.6 : 1.35) + cliff * 22 * smooth(0, 0.035, e) + 5 * smooth(0, 0.05, e) + 0.4;
+  if (k === 'volcano' && r > 0.9 && r < 1.42) { // fringing reef with a lagoon inside
+    const rr = 1 - Math.abs(r - 1.24) / 0.07, pass = smooth(-0.3, -0.42, fbm(u * 1.5 + 4, w * 1.5, sd + 610, 2));
+    if (r < 1.24) h = Math.max(h, -3.4 + 1.4 * det);
+    if (rr > 0) h = Math.max(h, lerp(-0.6 + 1.6 * smooth(0.1, 0.4, fbm(u * 3, w * 3, sd + 620, 2)), -4.2, pass) * smooth(0, 0.6, rr) + Math.min(h, -0.6) * (1 - smooth(0, 0.6, rr)));
+  }
+  return h;
+}
+function buildIslandData() {
+  for (const I of ISL) {
+    I.E = I.kind === 'coast' ? I.E : I.R * (I.kind === 'volcano' ? 1.5 : 1.3);
+    I.N = Math.max(96, Math.min(300, Math.round(2 * I.E / 26)));
+    const N = I.N, n1 = N + 1, H = new Float32Array(n1 * n1), st = 2 * I.E / N;
+    for (let iy = 0; iy <= N; iy++) for (let ix = 0; ix <= N; ix++) H[iy * n1 + ix] = islandH(I, -I.E + ix * st, -I.E + iy * st);
+    I.H = H; I.st = st;
+  }
+}
+function sampleI(I, lx, lz) {
+  const fx = (lx + I.E) / I.st, fz = (lz + I.E) / I.st, N = I.N;
+  if (fx < 0 || fz < 0 || fx >= N || fz >= N) return -40;
+  const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, n1 = N + 1, H = I.H, k = iz * n1 + ix;
+  return lerp(lerp(H[k], H[k + 1], tx), lerp(H[k + n1], H[k + n1 + 1], tx), tz);
+}
+function depthAt(x, z, noIce) { // absolute coords -> terrain height (negative = water depth); icebergs count as land
+  let h = -60;
+  for (const I of ISL) { const lx = x - I.x, lz = z - I.z; if (Math.abs(lx) < I.E && Math.abs(lz) < I.E) h = Math.max(h, sampleI(I, lx, lz)); }
+  if (!noIce) for (const b of BERGS) { const dx = x - b.x, dz = z - b.z; if (dx * dx + dz * dz < b.r * b.r) return Math.max(h, 3); }
+  return h;
+}
+
+// ---------- waves (shared CPU/GPU definition)
+const NW = 10, G = 9.81;
+const WAVES = []; // {dx,dz,k,w,wt,ph0,swell}
+let windMeanFrom = 315, Hs = 0.4; // wind sea significant height
+const waveU = { D: [], A: new Float32Array(NW), K: new Float32Array(NW), Q: new Float32Array(NW), P: new Float32Array(NW) };
+function setupWaves(rng, fromDeg) {
+  WAVES.length = 0; waveU.D.length = 0;
+  const Ls = [36, 25, 17.5, 12.2, 8.6, 6.1, 4.3, 3.1], offs = [0, -24, 17, -36, 31, -9, 44, -50];
+  const to = (fromDeg + 180) * D2R;
+  seaFrom = fromDeg;
+  Ls.forEach((L, i) => { const a = to + offs[i] * D2R; WAVES.push({ dx: Math.sin(a), dz: -Math.cos(a), off: offs[i], k: 2 * Math.PI / L, wt: Math.pow(L, 0.85), ph0: rng() * 6.283, swell: 0 }); });
+  const sw = (MAP.swell.from + 180) * D2R;
+  MAP.swell.waves.forEach(([L, A, da]) => WAVES.push({ dx: Math.sin(sw + da), dz: -Math.cos(sw + da), k: 2 * Math.PI / L, wt: A, ph0: rng() * 6.283, swell: 1 }));
+  for (const W of WAVES) { W.w = Math.sqrt(G * W.k); waveU.D.push(new THREE.Vector2(W.dx, W.dz)); }
+}
+function updateWaveUniforms(t, O) {
+  let s2 = 0; for (const W of WAVES) if (!W.swell) s2 += W.wt * W.wt;
+  const scale = Hs / 2.83 / Math.sqrt(s2);
+  WAVES.forEach((W, i) => {
+    const A = W.swell ? W.wt : W.wt * scale;
+    W.A = A;
+    waveU.A[i] = A; waveU.K[i] = W.k;
+    W.Q = Math.min(1, 0.62 / (W.k * A * NW + 1e-6)); waveU.Q[i] = W.Q;
+    let p = W.k * (W.dx * O.x + W.dz * O.z) - W.w * t + W.ph0;
+    p = p % (Math.PI * 2); W.P = p; waveU.P[i] = p;
+  });
+}
+function waveDisp(lx, lz, out, dist) { // local coords
+  let x = 0, y = 0, z = 0;
+  for (let i = 0; i < NW; i++) {
+    const W = WAVES[i], L = 6.283 / W.k;
+    const fade = dist === undefined ? 1 : 1 - smooth(L * 5, L * 10, dist);
+    const a = W.A * fade, f = W.k * (W.dx * lx + W.dz * lz) + W.P, c = Math.cos(f);
+    x += W.Q * a * W.dx * c; z += W.Q * a * W.dz * c; y += a * Math.sin(f);
+  }
+  out.x = x; out.y = y; out.z = z; return out;
+}
+const _wd = { x: 0, y: 0, z: 0 };
+let waveExtra = null; // extra surface shaping (the whirlpool)
+function waveH(lx, lz) { // height of the displaced surface above local point
+  let px = lx, pz = lz;
+  for (let k = 0; k < 3; k++) { waveDisp(px, pz, _wd); px = lx - _wd.x; pz = lz - _wd.z; }
+  waveDisp(px, pz, _wd); return _wd.y + (waveExtra ? waveExtra(lx, lz) : 0);
+}
+
+// ---------- wind
+const GUST = [{ L: 950, a: 0.6, amp: 0.2 }, { L: 1350, a: 2.1, amp: 1 }, { L: 620, a: 4.0, amp: 0.11 }];
+const gustU = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+const wind = { from: 315, tws: 4, vx: 0, vz: 0, base: 4 };
+// weather: 'natural' follows the map's daily rhythm; 'custom' uses the player's strength and direction
+const weather = { mode: 'natural', kn: 10, from: 315, vary: 0.35, cloud: 0.35, vis: 19 };
+let seaFrom = 315;
+const varT = () => lerp(3600, 240, weather.vary);
+function windBase(hours, t) {
+  const v = weather.vary, n = fbm(t / varT(), 0.5, 5, 3);
+  if (weather.mode === 'custom') return Math.max(0, weather.kn * (1 + 0.35 * v * n)) / 1.944;
+  const h = ((hours % 24) + 24) % 24;
+  const W = MAP.wind, day = Math.exp(-Math.pow((h - W.peak) / W.width, 2));
+  const kn = W.base + W.amp * day + 7 * v * n;
+  return Math.max(3.5, kn) / 1.944;
+}
+function updateWind(hours, t, O) {
+  wind.base = windBase(hours, t);
+  const mean = weather.mode === 'custom' ? weather.from : windMeanFrom;
+  wind.mean = mean;
+  wind.from = (mean + 60 * weather.vary * fbm(t / varT(), 3.3, 9, 3) + 360) % 360;
+  const a = wind.from * D2R; const dvx = -Math.sin(a), dvz = Math.cos(a);
+  const dt = Math.max(0, Math.min(1, t - (wind.lastT === undefined ? t : wind.lastT))); wind.lastT = t;
+  wind.gx = (wind.gx || 0) + dvx * wind.base * 0.85 * dt; wind.gz = (wind.gz || 0) + dvz * wind.base * 0.85 * dt;
+  const amps = [lerp(0.04, 0.34, weather.vary), 1, lerp(0.02, 0.19, weather.vary)];
+  GUST.forEach((g, i) => {
+    const kx = Math.cos(g.a) * 6.283 / g.L, kz = Math.sin(g.a) * 6.283 / g.L;
+    const ph = (kx * (O.x - wind.gx) + kz * (O.z - wind.gz) + i * 1.7) % 6.283;
+    gustU[i].set(kx, kz, ph, amps[i]);
+  });
+  return { dvx, dvz };
+}
+// wind-driven waves slowly swing round to follow the wind (phase kept continuous at the camera)
+function alignSea(dt, cx, cz) {
+  const d = angDiff(seaFrom, wind.mean === undefined ? wind.from : wind.mean);
+  if (Math.abs(d) < 0.01 || dt <= 0) return;
+  const step = Math.sign(d) * Math.min(Math.abs(d), 0.25 * dt);
+  seaFrom = (seaFrom + step + 360) % 360;
+  WAVES.forEach((W, i) => {
+    if (W.swell) return;
+    const a = (seaFrom + 180 + W.off) * D2R, nx = Math.sin(a), nz = -Math.cos(a);
+    W.ph0 = (W.ph0 + W.k * ((W.dx - nx) * (O.x + cx) + (W.dz - nz) * (O.z + cz))) % 6.2832;
+    W.dx = nx; W.dz = nz; waveU.D[i].set(nx, nz);
+  });
+}
+function gustAt(lx, lz) {
+  const s = i => Math.sin(gustU[i].x * lx + gustU[i].y * lz + gustU[i].z);
+  return 1 + gustU[0].w * s(0) * s(1) + gustU[2].w * s(2);
+}

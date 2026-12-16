@@ -1,0 +1,95 @@
+// Boat physics: pure functions, shared by the page and the headless tuner.
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+const BOATS = {
+  cruiser: { mass: 4600, mainArea: 26, jibArea: 21, hCE: 5.4, GM: 1.15, Ix: 15500, mainMin: 9, mainMax: 85, jibMin: 12, jibMax: 68,
+    fric: 78, wave: 1300, vh: 3.6, lat: [2700, 1100, 600], rudDrag: 300, turn: 0.2, yawTau: 0.9, wh: 0.028, windage: 3, draft: 1.9, helmK: 1, helmD: 1 },
+  jclass: { mass: 165000, mainArea: 500, jibArea: 300, hCE: 19.5, GM: 2.15, Ix: 2.7e6, mainMin: 6, mainMax: 80, jibMin: 8, jibMax: 58,
+    fric: 430, wave: 19000, vh: 6.5, lat: [36000, 14000, 8000], rudDrag: 3500, turn: 0.05, yawTau: 2.6, wh: 0.02, windage: 16, draft: 4.7, helmK: 0.9, helmD: 2.2 },
+  garcia: { mass: 15500, mainArea: 62, jibArea: 52, hCE: 8.2, GM: 1.45, Ix: 82000, mainMin: 13, mainMax: 82, jibMin: 17, jibMax: 66,
+    fric: 150, wave: 5500, vh: 4.36, lat: [5200, 2500, 1500], rudDrag: 700, turn: 0.13, yawTau: 1.4, wh: 0.03, windage: 11, draft: 1.3, helmK: 1, helmD: 1.3 },
+};
+let BOAT = BOATS.cruiser;
+function sailCoeffs(a) { // a: angle of attack, degrees, >= 0
+  a = Math.min(Math.max(a, 0), 180);
+  let cl;
+  if (a <= 22) cl = 1.45 * Math.sin(a / 22 * Math.PI / 2);
+  else if (a <= 90) cl = 1.45 * (0.55 + 0.45 * Math.exp(-(a - 22) / 6)) * Math.cos((a - 22) / 68 * Math.PI / 2);
+  else cl = 0;
+  const s = Math.sin(Math.max(a - 8, 0) * D2R);
+  const cd = 0.03 + 1.35 * s * s + 0.05 * cl * cl;
+  return [cl, cd];
+}
+function newBoat() {
+  return { x: 0, z: 0, heading: 0, u: 0, v: 0, r: 0, heel: 0, heelRate: 0,
+    rudder: 0, main: 0.5, jib: 0.5, reef: 0,
+    boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false };
+}
+// wind: {vx, vz} true wind velocity (m/s, where air goes) in world (x east, z south)
+function stepBoat(b, wind, dt, depthAt) {
+  const ps = Math.sin(b.heading * D2R), pc = Math.cos(b.heading * D2R);
+  const fx = ps, fz = -pc, rx = pc, rz = ps; // forward & starboard unit vectors
+  const bvx = b.u * fx + b.v * rx, bvz = b.u * fz + b.v * rz;
+  const ax = wind.vx - bvx, az = wind.vz - bvz;
+  const af = ax * fx + az * fz, as = ax * rx + az * rz;
+  const aws = Math.hypot(af, as) + 1e-6;
+  const awa = Math.atan2(-as, -af) * R2D; // + = from starboard
+  b.awa = awa; b.aws = aws;
+  const absA = Math.abs(awa), side = awa >= 0 ? 1 : -1;
+  // sail angles: sails weathervane to leeward, limited by the sheets
+  const reefM = [1, 0.74, 0.52][b.reef], reefJ = [1, 0.72, 0.48][b.reef];
+  const mainLim = BOAT.mainMin + (BOAT.mainMax - BOAT.mainMin) * b.main;
+  const jibLim = BOAT.jibMin + (BOAT.jibMax - BOAT.jibMin) * b.jib;
+  const mB = Math.min(mainLim, absA), jB = Math.min(jibLim, absA);
+  b.boom += (-side * mB - b.boom) * Math.min(1, dt * 3); // boom side: leeward (port = negative)
+  b.jibAng += (-side * jB - b.jibAng) * Math.min(1, dt * 4);
+  const mA = absA - Math.abs(b.boom), jA = absA - Math.abs(b.jibAng);
+  b.mainAoA = mA; b.jibAoA = jA;
+  const [mcl, mcd] = sailCoeffs(mA);
+  let [jcl, jcd] = sailCoeffs(jA + 3);
+  // jib blanketed by the main when running
+  const blanket = absA > 125 ? Math.max(0.4, 1 - (absA - 125) / 55 * 0.6) : 1;
+  jcl *= blanket; jcd *= blanket;
+  const cphi = Math.cos(b.heel);
+  const q = 0.5 * 1.225 * aws * aws * cphi * cphi;
+  const df = af / aws, ds = as / aws;
+  const lf = side > 0 ? -ds : ds, ls = side > 0 ? df : -df;
+  const Am = BOAT.mainArea * reefM, Aj = BOAT.jibArea * reefJ;
+  const CL = mcl * Am + jcl * Aj * 1.08, CD = mcd * Am + jcd * Aj;
+  const qa = 0.5 * 1.225 * aws * aws * BOAT.windage; // hull, rig and deckhouse windage
+  const Ff = q * (CL * lf + CD * df) + qa * df, Fs = q * (CL * ls + CD * ds) + qa * ds * 0.5;
+  b.drive = Ff; b.side = Fs;
+  // hull
+  const u = b.u, v = b.v;
+  let R = u >= 0 ? BOAT.fric * u * u + BOAT.wave * Math.pow(u / BOAT.vh, 6) : -BOAT.fric * 3.3 * u * u;
+  R += BOAT.rudDrag * b.rudder * b.rudder * u * Math.abs(u);
+  const L = BOAT.lat, Flat = -(L[0] * Math.abs(u) + L[1]) * v - L[2] * v * Math.abs(v);
+  const mF = BOAT.mass * 1.06, mS = BOAT.mass * 1.6;
+  b.u += ((Ff - R) / mF + 0.7 * b.r * v) * dt;
+  b.v += ((Fs + Flat) / mS - 0.7 * b.r * u) * dt;
+  // heel
+  const Mh = Fs * BOAT.hCE * cphi;
+  const Mr = -BOAT.mass * 9.81 * BOAT.GM * Math.sin(b.heel) * (1 + 0.6 * Math.sin(b.heel) ** 2);
+  const hd = 0.8 * Math.sqrt(BOAT.mass * 9.81 * BOAT.GM * BOAT.Ix);
+  b.heelRate += ((Mh + Mr - hd * b.heelRate) / BOAT.Ix) * dt;
+  b.heel += b.heelRate * dt;
+  // yaw
+  const sp = Math.max(b.u, 0);
+  let rT = b.rudder * (sp * BOAT.turn + 0.1 * BOAT.turn) - BOAT.wh * b.heel * Math.min(sp / 2, 1);
+  if (absA < 70) rT += -side * 0.035 * (BOAT.turn / 0.2) * Math.max(0, 1 - sp / 1.5) * Math.min(aws / 5, 1.5);
+  b.r += (rT - b.r) * Math.min(1, dt / BOAT.yawTau);
+  b.heading = (b.heading + b.r * R2D * dt + 360) % 360;
+  // move
+  const nx = b.u * fx + b.v * rx, nz = b.u * fz + b.v * rz;
+  b.x += nx * dt; b.z += nz * dt;
+  b.aground = false;
+  if (depthAt) {
+    const d = depthAt(b.x, b.z);
+    if (d > -BOAT.draft) { // keel touching
+      b.aground = true;
+      const k = Math.min(1, (d + BOAT.draft) / 1.2);
+      b.u *= 1 - Math.min(1, dt * (2 + 8 * k)); b.v *= 1 - Math.min(1, dt * 4);
+      if (d > -1.2) { b.x -= nx * dt * 1.2; b.z -= nz * dt * 1.2; }
+    }
+  }
+}
+if (typeof module !== 'undefined') module.exports = { BOATS, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };

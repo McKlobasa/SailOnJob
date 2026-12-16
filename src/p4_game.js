@@ -1,0 +1,297 @@
+// ---------- lights
+const sunLight = new THREE.DirectionalLight(0xffffff, 3); sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(LOWQ ? 1024 : 2048, LOWQ ? 1024 : 2048); Object.assign(sunLight.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 120 });
+sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
+scene.add(sunLight, sunLight.target);
+const moonLight = new THREE.DirectionalLight(0xbcd0ff, 0); scene.add(moonLight, moonLight.target);
+scene.environment = skyRT.texture;
+
+// ---------- state
+let seed = 7, rng;
+const B = newBoat();
+let simT = 0, hours = 4.65, daySpeed = 10, voyage = 1, running = false, started = false;
+const track = [];
+const opt = { autoTrim: false, helm: false, helmTarget: 0, view: 'chase', hud: true, hints: true, sound: true };
+function sunDirAt(h, dec) {
+  const lat = MAP.lat * D2R, d = dec * D2R, H = (h - 12) * 15 * D2R;
+  const el = Math.asin(Math.sin(lat) * Math.sin(d) + Math.cos(lat) * Math.cos(d) * Math.cos(H));
+  const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(lat) - Math.tan(d) * Math.cos(lat)) + Math.PI;
+  return [Math.cos(el) * Math.sin(az), Math.sin(el), -Math.cos(el) * Math.cos(az)];
+}
+function startPosition() {
+  if (MAP.startPos) { B.x = MAP.startPos.x; B.z = MAP.startPos.z; B.heading = MAP.startPos.h; B.u = 1.5; B.main = 0.45; B.jib = 0.5; return; }
+  const I = ISL[0], wf = windMeanFrom;
+  // put the boat in the lee of the start island, heading out on a reach
+  for (const da of [180, 150, 210, 120, 240, 90, 270]) {
+    const a = (wf + da) * D2R, dx = Math.sin(a), dz = -Math.cos(a);
+    let r = 0, clear = 0;
+    while (r < 12000) { r += 50; if (depthAt(I.x + dx * r, I.z + dz * r) < -14) { clear += 50; if (clear > 600) break; } else clear = 0; }
+    if (r < 12000) { B.x = I.x + dx * (r - 250); B.z = I.z + dz * (r - 250); break; }
+  }
+  const away = Math.atan2(B.x - ISL[0].x, -(B.z - ISL[0].z)) * R2D;
+  const h1 = (wind.from + 95) % 360, h2 = (wind.from + 265) % 360;
+  B.heading = Math.abs(angDiff(h1, away)) < Math.abs(angDiff(h2, away)) ? h1 : h2;
+  B.u = 1.5; B.main = 0.45; B.jib = 0.5;
+}
+
+// ---------- save / load (one viewer's convenience)
+const saveKey = () => MAP_ID === 'adriatic' ? 'openwater.voyage.v1' : 'openwater.voyage.v1.' + MAP_ID;
+function save() { if (!started) return; try { localStorage.setItem(saveKey(), JSON.stringify({ x: B.x, z: B.z, heading: B.heading, hours, simT, main: B.main, jib: B.jib, reef: B.reef, track: track.slice(-600) })); } catch (e) { } }
+function loadSave() { try { return JSON.parse(localStorage.getItem(saveKey()) || 'null'); } catch (e) { return null; } }
+
+// ---------- sky update
+const sky = { el: 0, lastCube: -1, sun: [0, 1, 0], exposure: 1 };
+const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+function updateSky(force) {
+  const s = sunDirAt(hours, MAP.dec), m = sunDirAt(hours + 9.5, -4);
+  sky.sun = s; sky.el = Math.asin(s[1]) * R2D;
+  U.uSun.value.set(...s); U.uMoon.value.set(...m);
+  const T = transJ(s), Tc = transJ(sunDirAt(hours + (s[1] < 0.2 ? 0.15 : 0), MAP.dec).map((v, i) => i === 1 ? v + 0.035 : v));
+  const vis = smooth(-0.012, 0.01, s[1]) * (1 - 0.8 * smooth(0.5, 1, weather.cloud));
+  U.uSunCol.value.set(T[0] * vis, T[1] * vis, T[2] * vis);
+  U.uCloudSun.value.set(...Tc.map(v => v * smooth(-0.07, 0.0, s[1]) * (1 - 0.6 * smooth(0.45, 1, weather.cloud))));
+  const night = 1 - smooth(-0.16, -0.02, s[1]);
+  U.uNight.value = night;
+  const mUp = smooth(-0.02, 0.06, m[1]);
+  U.uMoonCol.value.set(0.85 * mUp, 0.88 * mUp, 0.95 * mUp);
+  const dirs = [[0, 1, 0], [1, 0.12, 0], [-1, 0.12, 0], [0, 0.12, 1], [0, 0.12, -1], [0.7, 0.5, 0.7], [-0.7, 0.5, -0.7]].map(d => { const l = Math.hypot(...d); return d.map(v => v / l); });
+  const cs = dirs.map(d => atmJ(d, s));
+  const avg = [0, 1, 2].map(c => cs.reduce((a, v) => a + v[c], 0) / cs.length + [0.001, 0.0016, 0.0034][c] * night);
+  U.uZen.value.set(...cs[0].map((v, c) => v + [0.001, 0.0016, 0.0034][c] * night));
+  U.uAmb.value.set(...avg.map(v => v * 1.1 + 0.0004 * mUp));
+  sunLight.color.setRGB(T[0], T[1], T[2]); sunLight.intensity = U.uSunE.value * vis;
+  moonLight.intensity = 0.0035 * mUp * night;
+  const L = lum(avg) + lum(T) * vis * 0.25 * Math.max(s[1], 0) + 0.0006 * mUp;
+  const target = Math.min(16, Math.max(0.55, 0.3 * Math.pow(L, -0.62)));
+  sky.exposure = force ? target : lerp(sky.exposure, target, 0.15);
+  renderer.toneMappingExposure = sky.exposure;
+  for (const g of glowMats) g.uniforms.uNight.value = 1 - smooth(-0.08, 0.1, s[1]);
+  if (BT && BT.glow) { const n = 1 - smooth(-0.1, 0.06, s[1]); for (const m of BT.glow) m.emissive.setRGB(1.0 * n, 0.62 * n, 0.3 * n).multiplyScalar(m.userData.gk || 0.035); for (const m of BT.lamps || []) m.emissive.setRGB(1.0 * n, 0.8 * n, 0.55 * n).multiplyScalar(m.userData.lk || 1); for (const l of BT.lights || []) l.intensity = 1.8 * n; }
+  const t = performance.now();
+  if (force || t - sky.lastCube > (LOWQ ? 900 : 400)) { sky.lastCube = t; cubeCam.update(renderer, skyScene); }
+}
+const glowMats = [navMat];
+
+// ---------- boats
+const BOAT_INFO = {
+  cruiser: { name: 'Cruiser 31', short: 'Nimble family cruiser. Quick to turn, easy to handle.' },
+  jclass: { name: 'J-class sloop', short: '40 m 1930s racing legend. Fast, heavy, slow to turn.' },
+  garcia: { name: 'Aluminium explorer 45', short: 'Expedition yacht in the Garcia style. Tough, shallow draft, made for ice.' },
+};
+let BOAT_ID = 'cruiser';
+function selectBoatModel(id) {
+  setBoatModel(id); BOAT_ID = BT.id;
+  const sh = BT.shadow; Object.assign(sunLight.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh, near: 1, far: sh * 8 }); sunLight.shadow.camera.updateProjectionMatrix();
+  cam.dist = BT.cam.dist; wake.pts.length = 0;
+  Object.assign(B, { main: 0.5, jib: 0.5, reef: 0, boom: 0, jibAng: 0 });
+  try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
+}
+// ---------- weather settings
+function weatherDefaults() { Object.assign(weather, { mode: 'natural', kn: Math.round(MAP.wind.base + MAP.wind.amp * 0.5), from: Math.round(windMeanFrom / 5) * 5, vary: MAP.vary, cloud: MAP.defCloud, vis: Math.round(1 / MAP.fog / 1000) }); }
+const wxKey = () => 'openwater.weather.' + MAP_ID;
+function loadWeather() { try { const w = JSON.parse(localStorage.getItem(wxKey()) || 'null'); if (w) Object.assign(weather, w); } catch (e) { } }
+function saveWeather() { try { localStorage.setItem(wxKey(), JSON.stringify(weather)); } catch (e) { } }
+function applyWeather() {
+  skyDome.material.uniforms.uCover.value = lerp(0.82, 0.06, weather.cloud);
+  U.uFogD.value = 1 / (weather.vis * 1000);
+}
+// ---------- world build / teardown
+let ripTex = null, atlasTex = null;
+function clearWorld() {
+  world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  world.clear(); glowPts.length = 0; glowMats.length = 1; iceSmall = null;
+  if (ripTex) ripTex.dispose(); if (atlasTex) atlasTex.dispose();
+  for (const I of ISL) { I.H = null; I.group = null; }
+}
+function build(id) {
+  clearWorld();
+  MAP_ID = MAPS[id] ? id : 'adriatic'; MAP = MAPS[MAP_ID]; ISL = MAP.islands;
+  rng = mulberry(seed + MAP_ID.length * 97);
+  windMeanFrom = lerp(MAP.windFrom[0], MAP.windFrom[1], rng());
+  MAP.defCloud = (0.82 - lerp(MAP.cover[0], MAP.cover[1], rng())) / 0.74;
+  weatherDefaults(); loadWeather(); applyWeather();
+  setupWaves(rng, weather.mode === 'custom' ? weather.from : windMeanFrom);
+  buildIslandData();
+  ripTex = makeRippleTex(rng);
+  atlasTex = buildIslands(rng);
+  if (MAP.style === 'greek') buildMyth(rng);
+  buildBergs(rng);
+  resetLife();
+  buildOcean(ripTex, atlasTex);
+  buildMonsters(rng);
+  wake.mat.uniforms.uNorm.value = ripTex;
+  const gm = glowMaterial(); glowMats.push(gm);
+  for (const I of ISL) { const l = glowPts.filter(g => g.isl === I); if (l.length) I.group.add(glowPoints(l, gm)); }
+  wind.lastT = undefined; wind.gx = wind.gz = 0;
+  hours = MAP.start;
+  wind.base = windBase(hours, 0);
+  Hs = Math.min(1.8, 0.02 * wind.base * wind.base + 0.06);
+  chart.img = null;
+  try { localStorage.setItem('openwater.map', MAP_ID); } catch (e) { }
+}
+function teleportTo(x, z) {
+  if (depthAt(x, z) > -3) { toast('That spot is land or too shallow — pick open water'); return false; }
+  B.x = x; B.z = z; B.v = 0; B.r = 0; B.aground = false; track.push(null);
+  O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; wake.pts.length = 0; camHeading = B.heading * D2R;
+  lifeTeleport(); save();
+  toast('Teleported · ' + where()); return true;
+}
+function resetBoat() {
+  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; wake.pts.length = 0;
+  updateWind(hours, 0, O); startPosition();
+  O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
+}
+
+// ---------- input
+const keys = {};
+let rudderHold = false, lastInput = performance.now();
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  const k = e.key.toLowerCase(); lastInput = performance.now();
+  if (!started) { if (k === 'enter' || k === ' ') { $('go').click(); e.preventDefault(); } return; }
+  keys[k] = true;
+  if (['arrowleft', 'arrowright', 'a', 'd'].includes(k)) rudderHold = false;
+  if (k === 'm') toggleChart();
+  if (k === 'v') toggleView();
+  if (k === 'h') toggleHud();
+  if (k === 't') toggleHelm();
+  if (k === 'y') toggleAutoTrim();
+  if (k === 'r') cycleReef();
+  if (k === 'x') toggleWeather();
+  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); }
+  if ('1234'.includes(k) && k.length === 1) setVoyage([1, 2, 4, 8]['1234'.indexOf(k)]);
+  if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+const cam = { yaw: 0.35, pitch: 0.2, dist: 30, hy: 0, hp: 0, follow: 0, drag: null };
+const touches = new Map(); let pinch0 = 0, pinchD = 0;
+canvas.addEventListener('pointerdown', e => { touches.set(e.pointerId, [e.clientX, e.clientY]); cam.drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); lastInput = performance.now(); $('tr').classList.remove('open');
+  if (touches.size === 2) { const [a, b] = [...touches.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); pinchD = cam.dist; } });
+canvas.addEventListener('pointercancel', e => { touches.delete(e.pointerId); if (!touches.size) cam.drag = null; });
+canvas.addEventListener('pointermove', e => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
+  if (touches.size === 2) { const [a, b] = [...touches.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch0 > 10) cam.dist = Math.max(BT.cam.dist * 0.3, Math.min(BT.cam.dist * 5, pinchD * pinch0 / d)); return; }
+  if (!cam.drag) return; const dx = e.clientX - cam.drag[0], dy = e.clientY - cam.drag[1]; cam.drag = [e.clientX, e.clientY];
+  if (opt.view === 'chase') { cam.yaw -= dx * 0.005; cam.pitch = Math.max(-0.05, Math.min(1.3, cam.pitch + dy * 0.004)); }
+  else { cam.hy -= dx * 0.004; cam.hp = Math.max(-0.6, Math.min(0.8, cam.hp - dy * 0.004)); }
+});
+canvas.addEventListener('pointerup', e => { touches.delete(e.pointerId); if (touches.size === 1) cam.drag = [...touches.values()][0]; else if (!touches.size) cam.drag = null; });
+canvas.addEventListener('wheel', e => { cam.dist = Math.max(BT.cam.dist * 0.3, Math.min(BT.cam.dist * 5, cam.dist * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+
+function toggleView() { opt.view = opt.view === 'chase' ? 'helm' : 'chase'; camera.near = opt.view === 'helm' ? 0.05 : 0.3; camera.updateProjectionMatrix(); cam.hy = 0; cam.hp = -0.2; toast(opt.view === 'helm' ? 'At the helm' : 'Following the boat'); syncButtons(); }
+function toggleHud() { opt.hud = !opt.hud; $('hud').classList.toggle('off', !opt.hud); $('bShow').hidden = opt.hud; $('tr').classList.remove('open'); }
+function toggleHelm() { opt.helm = !opt.helm; opt.helmTarget = B.heading; toast(opt.helm ? `Autohelm holding ${Math.round(B.heading)}° — A/D to adjust` : 'Autohelm off — you have the helm'); syncButtons(); }
+function toggleAutoTrim() { opt.autoTrim = !opt.autoTrim; toast(opt.autoTrim ? 'Sails trim themselves' : 'You are trimming the sails'); syncButtons(); }
+function cycleReef() { B.reef = (B.reef + 1) % 3; toast(['Full sail', 'One reef in', 'Two reefs in'][B.reef]); syncButtons(); }
+function setVoyage(v) { voyage = v; syncButtons(); toast(v === 1 ? 'Real time' : `Time passes ${v}× faster`); }
+
+// ---------- physics step
+const kn = 1.94384;
+let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0;
+function physics(dt) {
+  // steering
+  const steer = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
+  if (opt.helm) {
+    opt.helmTarget = (opt.helmTarget + steer * 12 * dt + 360) % 360;
+    const err = angDiff(B.heading, opt.helmTarget);
+    const want = Math.max(-0.45, Math.min(0.45, err * 0.03 * BOAT.helmK - B.r * 1.4 * BOAT.helmD + 0.05 * B.heel));
+    B.rudder += (want - B.rudder) * Math.min(1, dt * 3);
+  } else if (steer) B.rudder = Math.max(-0.6, Math.min(0.6, B.rudder + steer * dt * (keys.shift ? 0.25 : 0.7)));
+  else if (!rudderHold) B.rudder *= 1 - Math.min(1, dt * 0.9);
+  // sheets
+  const ms = (keys.s ? 1 : 0) - (keys.w ? 1 : 0), js = (keys.q ? 1 : 0) - (keys.e ? 1 : 0);
+  if (ms) { B.main = Math.max(0, Math.min(1, B.main + ms * dt * 0.22)); if (opt.autoTrim) toggleAutoTrim(); }
+  if (js) { B.jib = Math.max(0, Math.min(1, B.jib + js * dt * 0.25)); if (opt.autoTrim) toggleAutoTrim(); }
+  if (opt.autoTrim) {
+    const a = Math.abs(B.awa);
+    const mt = Math.max(0, Math.min(1, (a - 17 - BOAT.mainMin) / (BOAT.mainMax - BOAT.mainMin)));
+    const jt = Math.max(0, Math.min(1, (a - 15 - BOAT.jibMin) / (BOAT.jibMax - BOAT.jibMin)));
+    B.main += (mt - B.main) * Math.min(1, dt * 0.6); B.jib += (jt - B.jib) * Math.min(1, dt * 0.6);
+  }
+  const lx = B.x - O.x, lz = B.z - O.z;
+  const tws = wind.base * gustAt(lx, lz), a = wind.from * D2R;
+  wind.tws = tws; wind.vx = -Math.sin(a) * tws; wind.vz = Math.cos(a) * tws;
+  stepBoat(B, wind, dt, depthAt);
+  if (MAP.style === 'greek') mythPhysics(dt);
+  const target = Math.min(2.2, 0.02 * wind.base * wind.base + 0.06);
+  Hs += (target - Hs) * dt / 420;
+  simT += dt;
+  // events
+  const sg = Math.sign(B.awa), aa = Math.abs(B.awa);
+  if (prevAwaSign && sg !== prevAwaSign && B.aws > 1) {
+    if (aa > 120 && prevAbsAwa > 120) { toast(sg > 0 ? 'Gybe — the boom swings to port' : 'Gybe — the boom swings to starboard'); sfx.thump(); }
+    else if (aa < 90) toast(sg > 0 ? 'Tacked — wind now on starboard side' : 'Tacked — wind now on port side');
+  }
+  prevAwaSign = sg; prevAbsAwa = aa;
+  trackT += dt; if (trackT > 15) { trackT = 0; track.push([Math.round(B.x), Math.round(B.z)]); if (track.length > 4000) track.shift(); }
+}
+
+// ---------- visuals per frame
+const pose = { y: 0, pitch: 0, roll: 0 };
+const camLook = new THREE.Vector3(), tmpV = new THREE.Vector3(), eye = new THREE.Vector3();
+let camHeading = 0;
+function rebase() {
+  const lx = B.x - O.x, lz = B.z - O.z;
+  if (Math.abs(lx) < 1500 && Math.abs(lz) < 1500) return;
+  const nx = Math.round(B.x / 500) * 500, nz = Math.round(B.z / 500) * 500, dx = nx - O.x, dz = nz - O.z;
+  O.x = nx; O.z = nz; shiftWake(dx, dz); camera.position.x -= dx; camera.position.z -= dz;
+}
+const fract = v => v - Math.floor(v);
+function updateVisuals(dtR) {
+  rebase();
+  updateWind(hours, simT, O); alignSea(dtR * (running ? voyage : 1), camera.position.x, camera.position.z); updateWaveUniforms(simT, O);
+  U.uTime.value = simT;
+  ISL.forEach(I => I.group.position.set(I.x - O.x, 0, I.z - O.z));
+  { // the ocean shader looks at the 8 islands nearest the camera
+    const cx = camera.position.x + O.x, cz = camera.position.z + O.z, uI = oceanMat.uniforms.uIsl.value;
+    const near = ISL.map((I, i) => [Math.max(0, Math.abs(I.x - cx) - I.E) + Math.max(0, Math.abs(I.z - cz) - I.E), i]).sort((a, b) => a[0] - b[0]);
+    for (let k = 0; k < 8; k++) { const n = near[k]; if (n) { const I = ISL[n[1]]; uI[k].set(I.x - O.x, I.z - O.z, I.E, n[1]); } else uI[k].set(1e6, 1e6, 1, 0); }
+  }
+  if (BERGS.length) {
+    const near = BERGS.map(b => [Math.hypot(b.x - B.x, b.z - B.z), b]).sort((p, q) => p[0] - q[0]);
+    oceanMat.uniforms.uBerg.value.forEach((v, i) => { const b = near[i] && near[i][1]; if (b) v.set(b.x - O.x, b.z - O.z, b.R * 1.05, 1); else v.set(1e6, 1e6, 1, 0); });
+    updateIce(simT, camera.position.x, camera.position.z);
+  }
+  const wa = (wind.from + 180) * D2R, wdx = Math.sin(wa), wdz = -Math.cos(wa);
+  const ou = oceanMat.uniforms;
+  ou.uR1.value.set(fract((O.x + wdx * simT * 0.55) / 6.5), fract((O.z + wdz * simT * 0.55) / 6.5));
+  ou.uR2.value.set(fract((O.z + wdx * simT * 0.3 + wdz * simT * 0.2) / 2.1), fract((O.x + wdz * simT * 0.3 - wdx * simT * 0.2) / 2.1));
+  ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
+  ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
+  const cl = skyDome.material.uniforms.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
+  // boat pose on the waves
+  const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
+  const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);
+  const hp = waveH(lx - rx * HB, lz - rz * HB), hst = waveH(lx + rx * HB, lz + rz * HB);
+  const k = 1 - Math.exp(-dtR * voyage * 2.2), k2 = 1 - Math.exp(-dtR * voyage * 3.5);
+  pose.y = lerp(pose.y, (hb + hs + hp + hst) / 4 - 0.05, k2);
+  pose.pitch = lerp(pose.pitch, Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4), k);
+  pose.roll = lerp(pose.roll, Math.atan2(hp - hst, 2 * HB) * 0.8, k);
+  boat.position.set(lx, pose.y, lz);
+  boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
+  updateSails(B, simT);
+  updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
+  // camera
+  if (opt.view === 'chase') {
+    camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);
+    const A = camHeading + Math.PI + cam.yaw, cp = Math.cos(cam.pitch);
+    camLook.set(lx, pose.y + BT.cam.h, lz);
+    camera.position.set(lx + Math.sin(A) * cp * cam.dist, pose.y + BT.cam.h + Math.sin(cam.pitch) * cam.dist, lz - Math.cos(A) * cp * cam.dist);
+    const wh = waveH(camera.position.x, camera.position.z);
+    camera.position.y = Math.max(camera.position.y, wh + 1.2);
+    camera.lookAt(camLook);
+  } else {
+    boat.updateMatrixWorld(true);
+    eye.copy(BT.helmEye); boat.localToWorld(eye); camera.position.copy(eye);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.set(cam.hp + pose.pitch * 0.6, -hr + cam.hy, -(B.heel + pose.roll) * 0.55);
+  }
+  U.uCam.value.copy(camera.position);
+  ou.uCenter.value.set(camera.position.x, camera.position.z);
+  skyDome.position.copy(camera.position);
+  const sd = U.uSun.value;
+  const SL = Math.max(60, BT.shadow * 3); sunLight.position.set(lx + sd.x * SL, pose.y + Math.max(sd.y, 0.05) * SL, lz + sd.z * SL); sunLight.target.position.set(lx, pose.y, lz);
+  const md = U.uMoon.value; moonLight.position.set(lx + md.x * 60, md.y * 60, lz + md.z * 60); moonLight.target.position.set(lx, 0, lz);
+  for (const g of glowMats) g.uniforms.uPx.value = renderer.getPixelRatio();
+}
