@@ -8,6 +8,10 @@ The point is to **relax**, not to learn or compete: slow pace, nature, sunrise, 
 
 - `public/index.html` — the built, single-file site. This is what gets deployed. **Never edit it by hand**; edit `src/` and rebuild.
 - `src/build.sh` — concatenates the parts below into `public/index.html` (run `./src/build.sh`).
+- PWA (installable, mainly Android Chrome): `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` (rendered from
+  `src/icon/icon.svg` with `node src/icon/render.js src/icon/icon.svg public/icons`), `public/_headers` (no-cache for page + sw).
+  The service worker fetches the page **network-first**, so deploys reach users on their next online load; the cache is only
+  for offline. three.js (pinned version) is cache-first. If you add another external asset, add it to `sw.js`.
 - `wrangler.jsonc` — Cloudflare Workers static-assets config (serves `./public`, name `sailonjob`, workers.dev on).
 
 Source parts, in build order (everything after `physics.js` runs inside one `{ 'use strict'; ... }` block, so
