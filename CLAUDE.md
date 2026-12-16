@@ -1,0 +1,56 @@
+# Open water — notes for working on this project
+
+A relaxing, realistic-ish 3D sailing simulator that runs in the browser (three.js r160, no framework, no bundler).
+The point is to **relax**, not to learn or compete: slow pace, nature, sunrise, lands far apart, only the main sail controls
+(sheets, reef, auto-trim, autohelm). Keep that spirit in every change.
+
+## Layout
+
+- `public/index.html` — the built, single-file site. This is what gets deployed. **Never edit it by hand**; edit `src/` and rebuild.
+- `src/build.sh` — concatenates the parts below into `public/index.html` (run `./src/build.sh`).
+- `wrangler.jsonc` — Cloudflare Workers static-assets config (serves `./public`, name `sailonjob`, workers.dev on).
+
+Source parts, in build order (everything after `physics.js` runs inside one `{ 'use strict'; ... }` block, so
+top-level `const`s are shared; a `const` used during `init()` must come from a file that is concatenated earlier):
+
+| File | What it holds |
+|---|---|
+| `shell_top.html` | `<head>`, CSS, intro screen (map + boat cards), HUD markup, phone CSS (`max-width:760px` / `max-height:520px`) |
+| `physics.js` | `BOATS` specs (cruiser, jclass, garcia) and `stepBoat`: sail lift/drag, hull resistance, heel, yaw, leeway, grounding |
+| `p1_world.js` | noise/fbm, `MAPS` (adriatic, arctic, tropic, odyssey), island shapes (`islandH`, kinds hill/mount/atoll/cay/volcano/mesa/coast), `depthAt`, Gerstner waves (`waveH`, `waveExtra` hook), wind & weather, the mythic mainland coast (`mythCoastZ`, `coastH`) |
+| `p2_render.js` | renderer, sky (scattering → cube render target used as IBL), ocean shader (shallows atlas of the 8 nearest islands, whirlpool uniform `uWhirl`), `patch()` for curvature + fog on materials, island meshes, vegetation, villages, icebergs, glow points (mode 0 steady, 1 lighthouse flash, 2 fire flicker) |
+| `p3a_core.js` | boat-building toolkit: materials `M`, hull/deck/coachroof/rig builders, `updateSails`, live helm instruments (canvas screens, analog brass dials), flags, `BUILDERS`, `setBoatModel` |
+| `p3b_boats.js` | the three boats: `BUILDERS.cruiser`, `.jclass` (1930s classic, wooden wheel, Kelvin-sphere binnacle, brass dials), `.garcia` (aluminium explorer, chartplotters, instrument pod, saloon) |
+| `p3_wake.js` | wake ribbon |
+| `p7_myth.js` | Odyssey map static content, merged per island with `Bag`: temples, walled cities, theatres, harbours, ships, Trojan horse, episode landmarks, giant statues, smoke/mist (`softPuffs`) |
+| `p8_monsters.js` | animated monsters (all harmless): Polyphemus + Laestrygonian giants throwing boulders, Scylla's six necks, Charybdis whirlpool (shader + pull in `mythPhysics`), Sirens (+ song, autohelm lure), sea serpent |
+| `p4_game.js` | state, sky/time, boat selection, weather save/load, `build(mapId)` world rebuild, input, `physics()`, `updateVisuals()` (floating origin `O`) |
+| `p5_ui.js` | HUD, sliders, weather panel, chart (parchment style for odyssey, route + episodes), audio (`sfx`), main loop, `begin`, map/boat cards, episode banner (`sagaCheck`), `window.__sail` test hook |
+| `p6_life.js` | wildlife per map (`LIFE`): birds, dolphins, whales, fish, turtles, seals; particle `emit()` |
+
+Coordinates: world uses a floating origin `O`; island content lives in `I.group` in island-local coordinates;
+`-z` is north. Earth curvature is applied in shaders (`7.848e-8 * d²`). Materials with custom shader code
+need a unique `customProgramCacheKey`.
+
+## Conventions / taste
+
+- Realistic wind, sea, light and boat behaviour on the normal maps; the **odyssey** map may be mythic and less realistic.
+- Wildlife: a bit more than in reality, but not overdone.
+- The **helm view** matters most for boat detail.
+- Monsters are scenery with harmless effects (near-miss boulders, splashes, whirlpool pull you can sail out of).
+- Phones must stay smooth: `LOWQ` flag lowers pixel ratio, sky-cube size and some effects; test portrait and landscape.
+- Distances are long on purpose; teleport (chart) exists for skipping.
+
+## Testing
+
+Headless Chrome via Playwright with SwiftShader works. Set `window.__TEST = 1` before load to stop the main loop, then
+drive it through `window.__sail`: `selectMap(id)`, `selectBoatModel(id)`, `begin(false)`, `hours` + `updateSky(true)`,
+`teleport(x, z, heading)`, `advance(seconds)`, `mon(seconds)` (monsters), `cam.{yaw,pitch,dist,hy,hp}`, `toggleView()`
+(helm), `toggleChart()`, `render()`. Map building is asynchronous: wait until the `#go` button is enabled again.
+Check the console for errors after a live run on each map and boat.
+
+## Deploying
+
+Push to `main` → Cloudflare Workers Builds runs `npx wrangler deploy` → live at
+https://sailonjob.kl-lampret.workers.dev. Always run `./src/build.sh` and commit `public/index.html` together with the
+source change.

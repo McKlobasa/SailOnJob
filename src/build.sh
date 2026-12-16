@@ -1,5 +1,8 @@
 #!/bin/bash
-cd /home/claude/sail
+# Concatenates the source parts into the single-page site at ../public/index.html
+set -e
+cd "$(dirname "$0")"
+OUT=../public/index.html
 {
 cat shell_top.html
 echo '<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>'
@@ -13,5 +16,5 @@ cat p1_world.js p2_render.js p3a_core.js p3b_boats.js p3_wake.js p7_myth.js p8_m
 echo '}'
 echo '</script>'
 echo '</body></html>'
-} > index.html
-wc -c index.html
+} > "$OUT"
+wc -c "$OUT"
