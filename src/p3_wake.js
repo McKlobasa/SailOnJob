@@ -60,14 +60,16 @@ function attrGeo(n, attrs, idx) {
 const wake = { pts: [], bow: [], D: 0 };
 { // stern wake: churned foam that is brightest right behind the transom and spreads and fades over two minutes
   const idx = []; ribbonIdx(WAKE_N, 2, 0, idx);
-  wake.geo = attrGeo(WAKE_N * 2, [['aW', 3]], idx);
-  wake.mat = waterMat({ decl: 'attribute vec3 aW; varying vec3 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.04') }, {
-    decl: 'varying vec3 vA; varying vec2 vXZ;',
-    body: `float age=vA.x, s=vA.y, str=vA.z;
+  wake.geo = attrGeo(WAKE_N * 2, [['aW', 4]], idx);
+  wake.mat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.04') }, {
+    decl: 'varying vec4 vA; varying vec2 vXZ;',
+    body: `float age=vA.x, s=vA.y, str=vA.z, tw=vA.w; // tw: where the two hull wakes of a catamaran run (fraction of the half-width)
         float n=texture2D(uNorm,vXZ/3.0).z*0.6+texture2D(uNorm,vXZ/1.3).z*0.4;
         float fresh=exp(-age*110.0/5.0);
         float edge=smoothstep(1.0,0.55,abs(s));
-        float core=smoothstep(0.5,0.0,abs(s))*(0.6+0.9*fresh);
+        float sc=tw>0.0?abs(abs(s)-tw)/max(1.0-tw,0.3):abs(s);
+        float core=smoothstep(0.5,0.0,sc)*(0.6+0.9*fresh);
+        if(tw>0.0) edge*=mix(0.3,1.0,smoothstep(tw*0.3,tw,abs(s))); // clean water between the hulls
         float a=(edge*0.55+core)*pow(1.0-age,1.6)*smoothstep(0.3+age*0.4-fresh*0.25,0.8,n+0.25)*str;
         gl_FragColor=vec4(l,clamp(a,0.0,0.9));`,
   }, { bias: '0.25+0.012*vFragDepth' });
@@ -88,8 +90,8 @@ const wake = { pts: [], bow: [], D: 0 };
   wake.arms = new THREE.Mesh(wake.armGeo, wake.armMat); wake.arms.frustumCulled = false; wake.arms.renderOrder = 2; scene.add(wake.arms);
 }
 { // foam collar round the waterline, and see-through water over the deck when the rail is under
-  const idx = []; ribbonIdx(WASH_N, 4, 0, idx); ribbonIdx(WASH_N, 4, WASH_N * 4, idx);
-  wake.colGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx);
+  const idx = []; for (let k = 0; k < 4; k++) ribbonIdx(WASH_N, 4, WASH_N * 4 * k, idx); // two strips (port, starboard) per hull, up to two hulls
+  wake.colGeo = attrGeo(WASH_N * 16, [['aF', 2]], idx);
   wake.colMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; ' + onSea('0.04') }, {
     decl: 'varying vec2 vF; varying vec2 vXZ;',
     body: `float str=vF.x, froth=vF.y;
@@ -98,7 +100,7 @@ const wake = { pts: [], bow: [], D: 0 };
         gl_FragColor=vec4(l,clamp(str*(foam*0.95+0.2*froth),0.0,0.92));`,
   }, { bias: '0.1+0.006*vFragDepth' });
   wake.collar = new THREE.Mesh(wake.colGeo, wake.colMat); wake.collar.frustumCulled = false; wake.collar.renderOrder = 2; scene.add(wake.collar);
-  wake.deckGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx.slice());
+  wake.deckGeo = attrGeo(WASH_N * 16, [['aF', 2]], idx.slice());
   wake.deckMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'float y=seaY(position.xz); vF=vec2(y-position.y,aF.y); vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position.x,max(position.y+0.015,y+0.01),position.z,1.0);' }, {
     decl: 'uniform vec3 uDeep; varying vec2 vF; varying vec2 vXZ;',
     body: `float depth=vF.x, str=vF.y;
@@ -112,7 +114,7 @@ const wake = { pts: [], bow: [], D: 0 };
   }, { bias: '0.0', uniforms: { uDeep: { value: new THREE.Vector3(0.02, 0.06, 0.08) } } });
   wake.deck = new THREE.Mesh(wake.deckGeo, wake.deckMat); wake.deck.frustumCulled = false; wake.deck.renderOrder = 3; scene.add(wake.deck);
 }
-const spray = { n: SPRAY_N, next: 0, px: new Float32Array(SPRAY_N * 3), pv: new Float32Array(SPRAY_N * 3), age: new Float32Array(SPRAY_N), life: new Float32Array(SPRAY_N), size: new Float32Array(SPRAY_N), wy: new Float32Array(SPRAY_N), mist: new Uint8Array(SPRAY_N), slam: 0, prevImm: null, sndT: 0 };
+const spray = { n: SPRAY_N, next: 0, px: new Float32Array(SPRAY_N * 3), pv: new Float32Array(SPRAY_N * 3), age: new Float32Array(SPRAY_N), life: new Float32Array(SPRAY_N), size: new Float32Array(SPRAY_N), wy: new Float32Array(SPRAY_N), mist: new Uint8Array(SPRAY_N), slam: [0, 0], prevImm: [null, null], sndT: 0 };
 { // spray droplets and mist
   spray.geo = attrGeo(SPRAY_N, [['aA', 2]]);
   spray.mat = new THREE.ShaderMaterial({
@@ -142,7 +144,7 @@ function setWaterTex(tex) {
   for (const m of [wake.mat, wake.armMat, wake.colMat, wake.deckMat]) m.uniforms.uNorm.value = tex;
   wake.deckMat.uniforms.uDeep.value.set(...MAP.water.deep);
 }
-function resetWake() { wake.pts.length = 0; wake.bow.length = 0; wake.D = 0; spray.age.fill(0); spray.life.fill(0); spray.prevImm = null; }
+function resetWake() { wake.pts.length = 0; wake.bow.length = 0; wake.D = 0; spray.age.fill(0); spray.life.fill(0); spray.prevImm = [null, null]; spray.slam = [0, 0]; }
 function shiftWake(dx, dz) {
   for (const p of wake.pts) { p.x -= dx; p.z -= dz; }
   for (const p of wake.bow) { p.x -= dx; p.z -= dz; }
@@ -152,39 +154,39 @@ function updateWake(b, simT, lx, lz) {
   // b: boat state (abs coords), lx/lz: local position of stern
   const P = wake.pts, last = P[P.length - 1];
   if (last && Math.hypot(last.x - lx, last.z - lz) > 60 * BT.wakeW) resetWake();
-  if (!last || Math.hypot(last.x - lx, last.z - lz) > 2.2 * BT.wakeW) { P.push({ x: lx, z: lz, t: simT, s: Math.min(1, Math.max(0, b.u - 0.3) / 3), h: b.heading }); if (P.length > WAKE_N) P.shift(); }
+  if (!last || Math.hypot(last.x - lx, last.z - lz) > 2.2 * BT.wakeW) { P.push({ x: lx, z: lz, t: simT, s: Math.min(1, Math.max(0, b.u - 0.3) / 3) * (BT.foam || 1), h: b.heading }); if (P.length > WAKE_N) P.shift(); }
   const pos = wake.geo.attributes.position.array, aw = wake.geo.attributes.aW.array;
   const n = P.length;
   for (let i = 0; i < WAKE_N; i++) {
     const p = P[Math.max(0, n - 1 - i)] || { x: lx, z: lz, t: simT, s: 0, h: b.heading };
     const q = i === 0 ? { x: lx, z: lz, t: simT, s: p.s, h: b.heading } : p;
-    const age = Math.min(1, (simT - q.t) / 110), w = (0.9 + Math.sqrt(Math.max(0, simT - q.t)) * 0.9) * BT.wakeW;
+    const age = Math.min(1, (simT - q.t) / 110), tw = BT.twin || 0, w = (0.9 + Math.sqrt(Math.max(0, simT - q.t)) * 0.9) * BT.wakeW + tw;
     const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
     for (let s = 0; s < 2; s++) {
-      const sg = s ? 1 : -1, x = q.x + rx * w * sg, z = q.z + rz * w * sg, k = (i * 2 + s) * 3;
+      const sg = s ? 1 : -1, x = q.x + rx * w * sg, z = q.z + rz * w * sg, k = (i * 2 + s) * 3, ka = (i * 2 + s) * 4;
       pos[k] = x; pos[k + 1] = 0; pos[k + 2] = z; // height comes from seaY() on the GPU
-      aw[k] = age; aw[k + 1] = sg; aw[k + 2] = i >= n ? 0 : q.s;
+      aw[ka] = age; aw[ka + 1] = sg; aw[ka + 2] = i >= n ? 0 : q.s; aw[ka + 3] = tw / w;
     }
   }
   wake.geo.attributes.position.needsUpdate = true; wake.geo.attributes.aW.needsUpdate = true;
 }
 const speedStr = u => { const s = Math.sqrt(BT.wakeW); return Math.max(0, Math.min(1, (u - 0.5 * s) / (2.8 * s))); };
-function updateArms(b, simT, bx, bz) { // bx/bz: local position of the bow entry
+function updateArms(b, simT, bx, bz, l0 = 0) { // bx/bz: local position of the bow entry, l0: lateral offset of each arm's start (catamaran)
   const P = wake.bow, sc = BT.wakeW, last = P[P.length - 1];
   const D = last ? last.d + Math.hypot(bx - last.x, bz - last.z) : 0;
   const str = speedStr(b.u), lam = Math.max(1.2 * sc, 0.5 * 6.283 * b.u * b.u / 9.81); // diverging-wave crest spacing
-  if (!last || D - last.d > 0.9 * sc) { P.push({ x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: last ? last.ph + (D - last.d) / lam : 0 }); if (P.length > ARM_N) P.shift(); }
+  if (!last || D - last.d > 0.9 * sc) { P.push({ x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: last ? last.ph + (D - last.d) / lam : 0, l0 }); if (P.length > ARM_N) P.shift(); }
   const pos = wake.armGeo.attributes.position.array, aw = wake.armGeo.attributes.aW.array, n = P.length, L = ARM_N * 0.9 * sc;
   const lp = P[n - 1];
   for (let i = 0; i < ARM_N; i++) {
-    const live = i === 0, q = live ? { x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: lp ? lp.ph + (D - lp.d) / lam : 0 } : P[Math.max(0, n - i)];
+    const live = i === 0, q = live ? { x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: lp ? lp.ph + (D - lp.d) / lam : 0, l0 } : P[Math.max(0, n - i)];
     const dd = D - q.d, age = simT - q.t, lat = KELVIN * dd, w = 0.25 * sc + 0.07 * dd;
     const fade = Math.max(0, 1 - dd / L) * Math.exp(-age / 70) * Math.min(1, dd / (0.6 * sc) + 0.2);
     const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
     for (let side = 0; side < 2; side++) {
       const sg = side ? 1 : -1, y = 0;
       for (let e = 0; e < 2; e++) {
-        const s = e ? 1 : -1, off = lat + s * w, x = q.x + rx * sg * off, z = q.z + rz * sg * off, k = (side * ARM_N * 2 + i * 2 + e);
+        const s = e ? 1 : -1, off = (q.l0 || 0) + lat + s * w, x = q.x + rx * sg * off, z = q.z + rz * sg * off, k = (side * ARM_N * 2 + i * 2 + e);
         pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
         aw[k * 4] = fade; aw[k * 4 + 1] = s; aw[k * 4 + 2] = (i > n) ? 0 : q.s; aw[k * 4 + 3] = q.ph;
       }
@@ -218,87 +220,102 @@ function updateSpray(dt) {
 }
 // The sea surface is cut away inside the hull outline up to a little above the deck (see HULL_CUT_GLSL in the ocean
 // shader), so it never shows in the cockpit or cabin, and water over a submerged deck is drawn by wake.deck instead.
-const hullCut = { inv: new THREE.Matrix4(), dim: new THREE.Vector4(0, 0, 0, 0), hb: new Array(17).fill(0), sh: new Array(17).fill(0) };
+const hullCut = { inv: new THREE.Matrix4(), dim: new THREE.Vector4(0, 0, 0, 0), hb: new Array(17).fill(0), sh: new Array(17).fill(0), off: { value: 0 } };
 function setHullCut() {
-  const H = BT.hull; wake.cutFor = BT; hullCut.dim.y = 0; if (!H) return;
+  const H = BT.hull; wake.cutFor = BT; hullCut.dim.y = 0; hullCut.off.value = BT.twin || 0; if (!H) return;
   hullCut.dim.set(H.z0, H.loa, 0.25, 0.9 * Math.sqrt(BT.wakeW)); // stern-to-bow span, lowest cut height (above the waterline), height above the deck
   for (let i = 0; i <= 16; i++) { hullCut.hb[i] = H.halfBeam(i / 16); hullCut.sh[i] = H.sheer(i / 16); }
 }
 const _hm = new THREE.Matrix4(), _hv = new THREE.Vector3(), _hw = { x: 0, y: 0, z: 0 };
 function hullPt(H, t, s) { return H.chine ? (s < 0.5 ? H.bottom(t, s * 2) : H.top(t, s * 2 - 1)) : H.pt(t, s); }
 function toWorld(x, y, z) { _hv.set(x, y, z).applyMatrix4(_hm); _hw.x = _hv.x; _hw.y = _hv.y; _hw.z = _hv.z; return _hw; }
-// per frame: waterline foam, leeward deck wash, spray. dt is simulated seconds.
+// per frame: waterline foam, leeward deck wash, spray. dt is simulated seconds. A catamaran (BT.twin = hull offset)
+// runs the same per-hull work for both hulls; the windward hull of a cat flying a hull is simply clear of the water.
 function updateBoatWater(b, simT, dt) {
   if (wake.cutFor !== BT) setHullCut();
   const H = BT.hull; if (!H) return;
   boat.updateMatrix(); _hm.copy(boat.matrix); hullCut.inv.copy(_hm).invert();
   const sc = BT.wakeW, str = speedStr(b.u), hr = b.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
   const bvx = b.u * fx + b.v * rx, bvz = b.u * fz + b.v * rz;
-  const lee = b.heel >= 0 ? 1 : -1;
+  const lee = b.heel >= 0 ? 1 : -1, tw = BT.twin || 0, HX = tw ? [-tw, tw] : [0];
   const cp = wake.colGeo.attributes.position.array, ca = wake.colGeo.attributes.aF.array, dp = wake.deckGeo.attributes.position.array, da = wake.deckGeo.attributes.aF.array;
-  const ent = [null, null]; let railT = -1, railImm = 0, railP = null;
-  for (let side = 0; side < 2; side++) {
-    const sd = side ? 1 : -1;
+  const ent = [[null, null], [null, null]]; let railT = -1, railImm = 0, railP = null;
+  const railHull = tw ? (lee > 0 ? 1 : 0) : 0;
+  for (let hh = 0; hh < 2; hh++) for (let side = 0; side < 2; side++) {
+    const sd = side ? 1 : -1, strip = hh * 2 + side;
+    if (hh >= HX.length) { // unused strips (monohull)
+      for (let k = strip * WASH_N * 4; k < (strip + 1) * WASH_N * 4; k++) { ca[k * 2] = 0; da[k * 2] = -1; cp[k * 3 + 1] = dp[k * 3 + 1] = -50; }
+      continue;
+    }
+    const xo = HX[hh];
     // horizontal outward normal of this side
     _hv.set(sd, 0, 0).transformDirection(_hm); let ox = _hv.x, oz = _hv.z; const ol = Math.hypot(ox, oz) || 1; ox /= ol; oz /= ol;
     for (let i = 0; i < WASH_N; i++) {
       const t = 0.03 + 0.95 * i / (WASH_N - 1), z = H.z0 + t * H.loa, hb = H.halfBeam(t), fb = H.sheer(t);
-      const sw = toWorld(sd * hb, fb, z), sx = sw.x, sy = sw.y, szw = sw.z, wy = waveH(sx, szw), imm = wy - sy;
+      const sw = toWorld(xo + sd * hb, fb, z), sx = sw.x, sy = sw.y, szw = sw.z, wy = waveH(sx, szw), imm = wy - sy;
       // where does the water surface cut this hull section? bisection from keel (s=0) to sheer (s=1)
       let wx = sx, wz = szw, wet = true;
       if (imm < 0) {
-        const k0 = hullPt(H, t, 0), kw = toWorld(sd * k0[0], k0[1], z);
-        if (kw.y > wy) wet = false; // whole section clear of the water (overhangs)
+        const k0 = hullPt(H, t, 0), kw = toWorld(xo + sd * k0[0], k0[1], z);
+        if (kw.y > wy) wet = false; // whole section clear of the water (overhangs, a flying hull)
         else {
           let lo = 0, hi = 1;
-          for (let it = 0; it < 9; it++) { const m = (lo + hi) / 2, p = hullPt(H, t, m), w = toWorld(sd * p[0], p[1], z); if (w.y < wy) lo = m; else hi = m; }
-          const p = hullPt(H, t, (lo + hi) / 2), w = toWorld(sd * p[0], p[1], z); wx = w.x; wz = w.z;
+          for (let it = 0; it < 9; it++) { const m = (lo + hi) / 2, p = hullPt(H, t, m), w = toWorld(xo + sd * p[0], p[1], z); if (w.y < wy) lo = m; else hi = m; }
+          const p = hullPt(H, t, (lo + hi) / 2), w = toWorld(xo + sd * p[0], p[1], z); wx = w.x; wz = w.z;
         }
       }
-      if (wet && !ent[side]) ent[side] = { t, x: wx, z: wz };
-      if (side === (lee > 0 ? 1 : 0) && imm > -0.03 && railT < 0) { railT = t; railImm = imm; railP = { x: sx, y: sy, z: szw, wy }; }
-      const bowF = 1 - smooth(0.04, 0.4, t), lean = (side === (lee > 0 ? 1 : 0)) ? 1 : 0;
+      if (wet && !ent[hh][side]) ent[hh][side] = { t, x: wx, z: wz };
+      const leeSide = side === (lee > 0 ? 1 : 0) && hh === railHull;
+      if (leeSide && imm > -0.03 && railT < 0) { railT = t; railImm = imm; railP = { x: sx, y: sy, z: szw, wy }; }
+      const bowF = 1 - smooth(0.04, 0.4, t), lean = leeSide ? 1 : 0;
       const railF = smooth(-0.3 * sc, 0.06, imm) * (0.35 + 0.65 * str);
       const collar = wet ? Math.min(1, str * (0.6 + 1.2 * bowF) + 0.6 * railF * lean) : 0;
       const cw = (0.3 + 1.0 * str * (0.4 + bowF) + 0.3 * railF * lean) * sc;
       for (let j = 0; j < 4; j++) {
-        const c = COL_C[j], k = (side * WASH_N + i) * 4 + j;
+        const c = COL_C[j], k = (strip * WASH_N + i) * 4 + j;
         cp[k * 3] = wx + ox * c * cw; cp[k * 3 + 1] = wy + 0.04; cp[k * 3 + 2] = wz + oz * c * cw;
         ca[k * 2] = collar * Math.pow(1 - c, 1.4); ca[k * 2 + 1] = 0.4 + 0.6 * (1 - c) * collar;
         // deck water: the deck is flat athwartships at sheer height
-        const d = toWorld(sd * hb * DECK_X[j] * (j ? 1 : smooth(0.28, 0.45, t)), fb + 0.01, z), depth = wy - d.y; // full width on the foredeck, side decks only abreast the cockpit
+        const d = toWorld(xo + sd * hb * DECK_X[j] * (j || tw ? 1 : smooth(0.28, 0.45, t)), fb + 0.01, z), depth = wy - d.y; // full width on the foredeck, side decks only abreast the cockpit
         dp[k * 3] = d.x; dp[k * 3 + 1] = d.y; dp[k * 3 + 2] = d.z;
         da[k * 2] = depth; da[k * 2 + 1] = str;
       }
     }
   }
   for (const g of [wake.colGeo, wake.deckGeo]) { g.attributes.position.needsUpdate = true; g.attributes.aF.needsUpdate = true; }
-  // Kelvin arms start where the bow meets the water
-  const e0 = ent[0] || ent[1], e1 = ent[1] || ent[0];
-  if (e0) updateArms(b, simT, (e0.x + e1.x) / 2, (e0.z + e1.z) / 2);
-  else { const bw = toWorld(0, 0, H.z0 + 0.1 * H.loa); updateArms(b, simT, bw.x, bw.z); }
+  // Kelvin arms start where the bow meets the water: on a catamaran from the outer side of each bow, or round the
+  // one hull that is still in the water when she flies a hull
+  const eL = ent[0][0], eR = tw ? ent[1][1] : ent[0][1];
+  const e0 = eL || eR || (tw && (ent[0][1] || ent[1][0])), e1 = eR || eL || e0;
+  const l0 = tw && eL && eR ? Math.hypot(eR.x - eL.x, eR.z - eL.z) / 2 : tw ? 0.15 : 0;
+  if (e0) updateArms(b, simT, (e0.x + e1.x) / 2, (e0.z + e1.z) / 2, l0);
+  else { const bw = toWorld(0, 0, H.z0 + 0.1 * H.loa); updateArms(b, simT, bw.x, bw.z, tw); }
   // spray
   if (dt <= 0) { updateSpray(0); return; }
-  const bowT = e0 ? Math.min(e0.t, e1.t) : 0.1, bz = H.z0 + bowT * H.loa, bs = toWorld(0, H.sheer(bowT), bz), bwy = waveH(bs.x, bs.z), imm = bwy - bs.y;
-  const rate = spray.prevImm === null ? 0 : (imm - spray.prevImm) / dt; spray.prevImm = imm;
-  spray.slam = Math.max(spray.slam * Math.exp(-dt * 6), rate);
-  const slam = Math.max(0, spray.slam - 0.25) * Math.min(1, b.u / (1.5 * Math.sqrt(sc)));
   const wl = LOWQ ? 0.5 : 1;
-  for (let side = 0; side < 2; side++) {
-    const sd = side ? 1 : -1, windward = (side === (lee > 0 ? 0 : 1)) ? 1 : 0.45;
-    const n = (str * str * 70 + slam * 160 * str) * windward * dt * wl * Math.sqrt(sc);
-    let cnt = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
-    if (!cnt) continue;
-    _hv.set(sd, 0, -0.3).transformDirection(_hm); const ox = _hv.x, oz = _hv.z;
-    for (let q = 0; q < cnt; q++) {
-      const tt = bowT + Math.random() * 0.06, z = H.z0 + tt * H.loa, w = toWorld(sd * H.halfBeam(tt) * 0.9, 0, z), wy = waveH(w.x, w.z);
-      const up = (1 + Math.random() * 2.2) * (0.5 + Math.min(2, slam) * 0.8) * Math.sqrt(sc), out = (0.6 + Math.random() * 1.6) * (0.4 + 0.6 * str) * Math.sqrt(sc);
-      const mist = Math.random() < 0.22;
-      emitSpray(w.x, wy + 0.05, w.z, bvx + ox * out, up * (mist ? 0.5 : 1), bvz + oz * out,
-        mist ? (0.25 + Math.random() * 0.4) * Math.sqrt(sc) : (0.05 + Math.random() * 0.09) * Math.sqrt(sc), mist ? 1.6 + Math.random() : 0.9 + Math.random() * 0.8, mist, wy);
+  for (let hh = 0; hh < HX.length; hh++) {
+    const a0 = ent[hh][0], a1 = ent[hh][1];
+    if (!a0 && !a1) { spray.prevImm[hh] = null; continue; } // this hull is flying
+    const xo = HX[hh], bowT = Math.min(a0 ? a0.t : 1, a1 ? a1.t : 1), bz = H.z0 + bowT * H.loa, bs = toWorld(xo, H.sheer(bowT), bz), bwy = waveH(bs.x, bs.z), imm = bwy - bs.y;
+    const rate = spray.prevImm[hh] === null ? 0 : (imm - spray.prevImm[hh]) / dt; spray.prevImm[hh] = imm;
+    spray.slam[hh] = Math.max(spray.slam[hh] * Math.exp(-dt * 6), rate);
+    const slam = Math.max(0, spray.slam[hh] - 0.25) * Math.min(1, b.u / (1.5 * Math.sqrt(sc)));
+    for (let side = 0; side < 2; side++) {
+      const sd = side ? 1 : -1, windward = (side === (lee > 0 ? 0 : 1)) ? 1 : 0.45;
+      const n = (str * str * 70 + slam * 160 * str) * windward * dt * wl * Math.sqrt(sc) / HX.length * (tw ? 1.4 : 1);
+      let cnt = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+      if (!cnt) continue;
+      _hv.set(sd, 0, -0.3).transformDirection(_hm); const ox = _hv.x, oz = _hv.z;
+      for (let q = 0; q < cnt; q++) {
+        const tt = bowT + Math.random() * 0.06, z = H.z0 + tt * H.loa, w = toWorld(xo + sd * H.halfBeam(tt) * 0.9, 0, z), wy = waveH(w.x, w.z);
+        const up = (1 + Math.random() * 2.2) * (0.5 + Math.min(2, slam) * 0.8) * Math.sqrt(sc), out = (0.6 + Math.random() * 1.6) * (0.4 + 0.6 * str) * Math.sqrt(sc);
+        const mist = Math.random() < 0.22;
+        emitSpray(w.x, wy + 0.05, w.z, bvx + ox * out, up * (mist ? 0.5 : 1), bvz + oz * out,
+          mist ? (0.25 + Math.random() * 0.4) * Math.sqrt(sc) : (0.05 + Math.random() * 0.09) * Math.sqrt(sc), mist ? 1.6 + Math.random() : 0.9 + Math.random() * 0.8, mist, wy);
+      }
     }
+    if (slam > 0.6 && str > 0.3 && simT - spray.sndT > 1.2) { spray.sndT = simT; if (opt.sound) sfx.splash(Math.min(0.5, 0.12 + slam * 0.12)); }
   }
-  if (slam > 0.6 && str > 0.3 && simT - spray.sndT > 1.2) { spray.sndT = simT; if (opt.sound) sfx.splash(Math.min(0.5, 0.12 + slam * 0.12)); }
   // spray peeling off the leeward rail where it is in the water
   if (railP && b.u > 0.8) {
     const n = 40 * Math.min(1, railImm * 4 + 0.35) * Math.min(1, b.u / 3) * dt * wl * Math.sqrt(sc);

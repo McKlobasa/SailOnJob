@@ -7,6 +7,10 @@ const BOATS = {
     fric: 430, wave: 19000, vh: 6.5, lat: [36000, 14000, 8000], rudDrag: 3500, turn: 0.05, yawTau: 2.6, wh: 0.02, windage: 16, draft: 4.7, helmK: 0.9, helmD: 2.2 },
   garcia: { mass: 15500, mainArea: 62, jibArea: 52, hCE: 8.2, GM: 1.45, Ix: 82000, mainMin: 13, mainMax: 82, jibMin: 17, jibMax: 66,
     fric: 150, wave: 5500, vh: 4.36, lat: [5200, 2500, 1500], rudDrag: 700, turn: 0.13, yawTau: 1.4, wh: 0.03, windage: 11, draft: 1.3, helmK: 1, helmD: 1.3 },
+  // 5.3 m racing catamaran, two crew (helm + trapeze). Heel is a roll about the leeward hull (see stepBoat):
+  // hs = hull half-spacing, zG/zC = boat/crew CG above the hull bottom, trap = how far the trapeze takes the crew outboard of the hull
+  cat: { mass: 330, crew: 150, mainArea: 16.5, jibArea: 4.4, hCE: 3.7, hs: 1.13, zG: 0.62, zC: 1.0, trap: 1.15, Ix: 1250, cat: true, mainMin: 3, mainMax: 72, jibMin: 8, jibMax: 52,
+    fric: 10, wave: 230, vh: 6.6, lat: [760, 170, 140], rudDrag: 45, turn: 0.12, yawTau: 0.5, wh: 0.06, windage: 0.9, draft: 0.95, helmK: 0.75, helmD: 0.9 },
 };
 let BOAT = BOATS.cruiser;
 function sailCoeffs(a) { // a: angle of attack, degrees, >= 0
@@ -19,9 +23,40 @@ function sailCoeffs(a) { // a: angle of attack, degrees, >= 0
   const cd = 0.03 + 1.35 * s * s + 0.05 * cl * cl;
   return [cl, cd];
 }
+// Catamaran roll: with both hulls in the water the platform is very stiff; once the windward hull lifts the boat pivots
+// on the leeward hull and the righting moment is just weight × lever arm, which shrinks as she heels further, so past
+// the balance point she goes over. The crew moves to windward and out on the trapeze as the breeze builds. After a
+// capsize the crew stands on the lower hull and pulls her back up with the righting line.
+const CAT_PHI0 = 2.5 * Math.PI / 180, CAT_CAPSIZE = 1.05;
+function catRM(b, ph) { // gravity moment about the immersed hull (positive = heels further to +x)
+  const g = 9.81, mb = BOAT.mass - BOAT.crew, s = ph >= 0 ? 1 : -1, c = Math.cos(ph), sn = Math.sin(ph);
+  return g * (mb * (-s * BOAT.hs * c + BOAT.zG * sn) + BOAT.crew * ((b.crewX - s * BOAT.hs) * c + BOAT.zC * sn));
+}
+function catHeel(b, Mh, dt) {
+  const g = 9.81, mb = BOAT.mass - BOAT.crew, ph = b.heel, a = Math.abs(ph), s = ph >= 0 ? 1 : -1;
+  // crew: to windward, out on the wire as the heeling moment builds; on the lower hull when capsized
+  const RM0 = g * (mb * BOAT.hs + BOAT.crew * BOAT.hs), need = Math.min(1, Math.max(0, (Math.abs(Mh) - 0.18 * RM0) / (0.75 * RM0)));
+  const wS = Mh >= 0 ? -1 : 1, want = b.capsized ? s * (BOAT.hs + 0.3) : wS * (0.35 + (BOAT.hs + BOAT.trap - 0.35) * need);
+  b.crewX += Math.max(-2 * dt, Math.min(2 * dt, want - b.crewX));
+  let Mr = a < CAT_PHI0 ? catRM(b, -CAT_PHI0) + (catRM(b, CAT_PHI0) - catRM(b, -CAT_PHI0)) * (ph + CAT_PHI0) / (2 * CAT_PHI0) : catRM(b, ph);
+  if (a > 1.35) Mr -= s * 9000 * (a - 1.35); // mast and sail lying on the water
+  let hd = 1400 + 9000 * (1 - Math.min(1, a / (2 * CAT_PHI0))) + (a > 1.2 ? 4000 : 0);
+  // capsize and recovery
+  if (!b.capsized && a > CAT_CAPSIZE) { b.capsized = true; b.capT = 0; }
+  let Mx = 0;
+  if (b.capsized) {
+    b.capT += dt;
+    if (b.capT > 9) Mx = -s * 5200 * Math.min(1, (b.capT - 9) / 4);
+    if (a < 0.25) { b.capsized = false; b.capT = 0; }
+    hd += 1500;
+  }
+  b.heelRate += ((Mh * (b.capsized ? 0.2 : 1) + Mr + Mx - hd * b.heelRate) / BOAT.Ix) * dt;
+  b.heel += b.heelRate * dt;
+  b.fly = Math.min(1, Math.max(0, (Math.abs(b.heel) - CAT_PHI0) / 0.06));
+}
 function newBoat() {
   return { x: 0, z: 0, heading: 0, u: 0, v: 0, r: 0, heel: 0, heelRate: 0,
-    rudder: 0, main: 0.5, jib: 0.5, reef: 0,
+    rudder: 0, main: 0.5, jib: 0.5, reef: 0, crewX: 0, fly: 0, capsized: false, capT: 0,
     boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false };
 }
 // wind: {vx, vz} true wind velocity (m/s, where air goes) in world (x east, z south)
@@ -60,7 +95,9 @@ function stepBoat(b, wind, dt, depthAt) {
   b.drive = Ff; b.side = Fs;
   // hull
   const u = b.u, v = b.v;
-  let R = u >= 0 ? BOAT.fric * u * u + BOAT.wave * Math.pow(u / BOAT.vh, 6) : -BOAT.fric * 3.3 * u * u;
+  const wetF = BOAT.cat ? 1 - 0.42 * b.fly : 1;
+  let R = u >= 0 ? BOAT.fric * wetF * u * u + BOAT.wave * wetF * Math.pow(u / BOAT.vh, 6) : -BOAT.fric * 3.3 * u * u;
+  if (b.capsized) R += BOAT.mass * 1.2 * u;
   R += BOAT.rudDrag * b.rudder * b.rudder * u * Math.abs(u);
   const L = BOAT.lat, Flat = -(L[0] * Math.abs(u) + L[1]) * v - L[2] * v * Math.abs(v);
   const mF = BOAT.mass * 1.06, mS = BOAT.mass * 1.6;
@@ -68,13 +105,16 @@ function stepBoat(b, wind, dt, depthAt) {
   b.v += ((Fs + Flat) / mS - 0.7 * b.r * u) * dt;
   // heel
   const Mh = Fs * BOAT.hCE * cphi;
-  const Mr = -BOAT.mass * 9.81 * BOAT.GM * Math.sin(b.heel) * (1 + 0.6 * Math.sin(b.heel) ** 2);
-  const hd = 0.8 * Math.sqrt(BOAT.mass * 9.81 * BOAT.GM * BOAT.Ix);
-  b.heelRate += ((Mh + Mr - hd * b.heelRate) / BOAT.Ix) * dt;
-  b.heel += b.heelRate * dt;
+  if (BOAT.cat) catHeel(b, Mh, dt);
+  else {
+    const Mr = -BOAT.mass * 9.81 * BOAT.GM * Math.sin(b.heel) * (1 + 0.6 * Math.sin(b.heel) ** 2);
+    const hd = 0.8 * Math.sqrt(BOAT.mass * 9.81 * BOAT.GM * BOAT.Ix);
+    b.heelRate += ((Mh + Mr - hd * b.heelRate) / BOAT.Ix) * dt;
+    b.heel += b.heelRate * dt;
+  }
   // yaw
   const sp = Math.max(b.u, 0);
-  let rT = b.rudder * (sp * BOAT.turn + 0.1 * BOAT.turn) - BOAT.wh * b.heel * Math.min(sp / 2, 1);
+  let rT = b.capsized ? side * 0.07 * Math.min(1, absA / 30) : b.rudder * (sp * BOAT.turn + 0.1 * BOAT.turn) - BOAT.wh * b.heel * Math.min(sp / 2, 1);
   if (absA < 70) rT += -side * 0.035 * (BOAT.turn / 0.2) * Math.max(0, 1 - sp / 1.5) * Math.min(aws / 5, 1.5);
   b.r += (rT - b.r) * Math.min(1, dt / BOAT.yawTau);
   b.heading = (b.heading + b.r * R2D * dt + 360) % 360;
@@ -92,4 +132,4 @@ function stepBoat(b, wind, dt, depthAt) {
     }
   }
 }
-if (typeof module !== 'undefined') module.exports = { BOATS, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };
+if (typeof module !== 'undefined') module.exports = { BOATS, catRM, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };

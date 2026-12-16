@@ -77,13 +77,14 @@ const BOAT_INFO = {
   cruiser: { name: 'Cruiser 31', short: 'Nimble family cruiser. Quick to turn, easy to handle.' },
   jclass: { name: 'J-class sloop', short: '40 m 1930s racing legend. Fast, heavy, slow to turn.' },
   garcia: { name: 'Aluminium explorer 45', short: 'Expedition yacht in the Garcia style. Tough, shallow draft, made for ice.' },
+  cat: { name: 'Racing cat 17', short: 'Tiny, light twin-hull racer. Very fast, flies a hull in a breeze, can capsize.' },
 };
 let BOAT_ID = 'cruiser';
 function selectBoatModel(id) {
   setBoatModel(id); BOAT_ID = BT.id;
   const sh = BT.shadow; Object.assign(sunLight.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh, near: 1, far: sh * 8 }); sunLight.shadow.camera.updateProjectionMatrix();
   cam.dist = BT.cam.dist; resetWake();
-  Object.assign(B, { main: 0.5, jib: 0.5, reef: 0, boom: 0, jibAng: 0 });
+  Object.assign(B, { main: BOAT.cat ? 1 : 0.5, jib: BOAT.cat ? 1 : 0.5, reef: 0, boom: 0, jibAng: 0, heel: 0, heelRate: 0, capsized: false, capT: 0, fly: 0, crewX: 0 });
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
 // ---------- weather settings
@@ -137,7 +138,7 @@ function teleportTo(x, z) {
   toast('Teleported · ' + where()); return true;
 }
 function resetBoat() {
-  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; resetWake();
+  Object.assign(B, newBoat()); if (BOAT.cat) B.main = B.jib = 1; simT = 0; hours = MAP.start; track.length = 0; resetWake();
   updateWind(hours, 0, O); startPosition();
   O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
 }
@@ -188,7 +189,7 @@ function setVoyage(v) { voyage = v; syncButtons(); toast(v === 1 ? 'Real time' :
 
 // ---------- physics step
 const kn = 1.94384;
-let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0;
+let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0, catEase = 0;
 function physics(dt) {
   // steering
   const steer = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
@@ -207,12 +208,26 @@ function physics(dt) {
     const a = Math.abs(B.awa);
     const mt = Math.max(0, Math.min(1, (a - 17 - BOAT.mainMin) / (BOAT.mainMax - BOAT.mainMin)));
     const jt = Math.max(0, Math.min(1, (a - 15 - BOAT.jibMin) / (BOAT.jibMax - BOAT.jibMin)));
-    B.main += (mt - B.main) * Math.min(1, dt * 0.6); B.jib += (jt - B.jib) * Math.min(1, dt * 0.6);
+    let tm = mt, tj = jt, km = 0.6, kj = 0.6;
+    if (BOAT.cat) { // a cat crew plays the mainsheet to keep the windward hull just kissing the water (PI on heel)
+      const h = Math.abs(B.heel), hr = B.heelRate * Math.sign(B.heel), tg = 0.1;
+      catEase = Math.max(0, Math.min(1.2, catEase + (h - tg) * 2 * dt - (h < 0.03 ? 0.15 * dt : 0)));
+      const ex = catEase + Math.max(0, (h - tg) / 0.25 + hr * 0.6);
+      tm = Math.min(1, mt + ex); tj = Math.min(1, jt + Math.max(0, ex - 0.8)); km = 5; kj = 2;
+    }
+    B.main += (tm - B.main) * Math.min(1, dt * km); B.jib += (tj - B.jib) * Math.min(1, dt * kj);
   }
+  if (B.capsized) { B.main = Math.min(1, B.main + dt * 2); B.jib = Math.min(1, B.jib + dt * 2); } // sheets let fly
   const lx = B.x - O.x, lz = B.z - O.z;
   const tws = wind.base * gustAt(lx, lz), a = wind.from * D2R;
   wind.tws = tws; wind.vx = -Math.sin(a) * tws; wind.vz = Math.cos(a) * tws;
+  const wasCap = B.capsized, wasFly = B.fly > 0.5;
   stepBoat(B, wind, dt, depthAt);
+  if (BOAT.cat) {
+    if (B.capsized && !wasCap) { toast('Capsized! The crew will right her in a moment'); sfx.thump(); if (opt.sound) sfx.splash(0.5); }
+    else if (wasCap && !B.capsized) toast('Back on her feet. Sheet in gently');
+    else if (B.fly > 0.5 && !wasFly && !B.capsized && simT - (B.flyToast || -99) > 90) { B.flyToast = simT; toast('Flying a hull!'); }
+  }
   if (MAP.style === 'greek') mythPhysics(dt);
   const target = Math.min(2.2, 0.02 * wind.base * wind.base + 0.06);
   Hs += (target - Hs) * dt / 420;
@@ -268,7 +283,7 @@ function updateVisuals(dtR) {
   pose.y = lerp(pose.y, (hb + hs + hp + hst) / 4 - 0.05, k2);
   pose.pitch = lerp(pose.pitch, Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4), k);
   pose.roll = lerp(pose.roll, Math.atan2(hp - hst, 2 * HB) * 0.8, k);
-  boat.position.set(lx, pose.y, lz);
+  boat.position.set(lx, pose.y + (BT.heelY ? BT.heelY(B.heel) : 0), lz); // a cat pivots on its leeward hull, so heeling lifts the platform
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);
   updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);

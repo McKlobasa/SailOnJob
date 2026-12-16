@@ -378,7 +378,7 @@ function updateFlag(F, b, t) {
 function buildRig(R) {
   const S = R.scale || 1, W = (a, b, r = 0.0055 * S) => rod([a.x, a.y, a.z], [b.x, b.y, b.z], r, M.wire);
   const mg = new THREE.CylinderGeometry(R.mastR * 0.78, R.mastR, R.top - R.base, 16); mg.scale(0.68, 1, 1);
-  mesh(mg, R.mastMat || M.alu).position.set(0, (R.top + R.base) / 2, R.mastZ);
+  const mast = mesh(mg, R.mastMat || M.alu); mast.position.set(0, (R.top + R.base) / 2, R.mastZ);
   box(0.12 * S, 0.14 * S, 0.36 * S, M.alu, 0, R.top + 0.04 * S, R.mastZ + 0.06 * S);
   const spr = (k, s) => V(s * R.spreaders[k].half, R.spreaders[k].y, R.mastZ + R.spreaders[k].sweep);
   R.spreaders.forEach((sp, k) => { for (const s of [1, -1]) { rod([s * 0.05 * S, sp.y, R.mastZ], [spr(k, s).x, sp.y, spr(k, s).z], 0.022 * S, M.alu, yacht, true); } box(0.12 * S, 0.04 * S, 0.1 * S, M.alu, 0, sp.y, R.mastZ); });
@@ -386,11 +386,13 @@ function buildRig(R) {
   W(tack, hound, 0.0065 * S);
   for (const s of [1, -1]) {
     const ch = V(s * R.chain[0], R.chain[1], R.chain[2]);
+    if (R.shroudTo) { W(ch, V(s * 0.05 * S, R.shroudTo, R.mastZ)); continue; } // wide-based shrouds straight to the hounds (catamaran)
     let prev = ch; R.spreaders.forEach((sp, k) => { W(prev, spr(k, s)); prev = spr(k, s); }); W(prev, head);
     W(ch, V(s * 0.05 * S, R.spreaders[0].y - 0.1 * S, R.mastZ));
     if (R.spreaders.length > 2) for (let k = 1; k < R.spreaders.length; k++) W(spr(k - 1, s), V(s * 0.05 * S, R.spreaders[k].y - 0.1 * S, R.mastZ), 0.0045 * S);
   }
-  if (R.backstay.split) { const sp = V(...R.backstay.split); W(V(0, R.top - 0.05 * S, R.mastZ + 0.2 * S), sp); for (const s of [1, -1]) W(sp, V(s * R.backstay.end[0], R.backstay.end[1], R.backstay.end[2])); }
+  if (!R.backstay) { }
+  else if (R.backstay.split) { const sp = V(...R.backstay.split); W(V(0, R.top - 0.05 * S, R.mastZ + 0.2 * S), sp); for (const s of [1, -1]) W(sp, V(s * R.backstay.end[0], R.backstay.end[1], R.backstay.end[2])); }
   else W(V(0, R.top - 0.05 * S, R.mastZ + 0.2 * S), V(...R.backstay.end), 0.007 * S);
   if (R.inner) {
     W(V(...R.inner.from), V(0, R.inner.to, R.mastZ - 0.06 * S)); const fl = V(...R.inner.from), tl = V(0, R.inner.to, R.mastZ); const f = fl.clone().lerp(tl, 0.035), t2 = fl.clone().lerp(tl, 0.86);
@@ -440,7 +442,7 @@ function buildRig(R) {
   const jibSheet = [new THREE.Mesh(CYL, M.ropeR), new THREE.Mesh(CYL, M.ropeR)]; jibSheet.forEach(m => yacht.add(m));
   const travCar = box(0.1 * S, 0.05 * S, 0.09 * S, M.dark, 0, R.car.y + 0.025 * S, R.car.z);
   box(R.car.half * 2 + 0.1 * S, 0.03 * S, 0.06 * S, M.alu, 0, R.car.y, R.car.z);
-  return { R, S, mainPivot, mainSail, jibPivot, jibSail, fs, luff, tells, mainSheet, jibSheet, travCar, windex, runners, hound };
+  return { R, S, mast, mainPivot, mainSail, jibPivot, jibSail, fs, luff, tells, mainSheet, jibSheet, travCar, windex, runners, hound };
 }
 const _q = new THREE.Quaternion(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 function updateSails(b, t) {

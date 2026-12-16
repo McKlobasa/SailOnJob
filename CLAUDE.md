@@ -16,12 +16,13 @@ top-level `const`s are shared; a `const` used during `init()` must come from a f
 | File | What it holds |
 |---|---|
 | `shell_top.html` | `<head>`, CSS, intro screen (map + boat cards), HUD markup, phone CSS (`max-width:760px` / `max-height:520px`) |
-| `physics.js` | `BOATS` specs (cruiser, jclass, garcia) and `stepBoat`: sail lift/drag, hull resistance, heel, yaw, leeway, grounding |
+| `physics.js` | `BOATS` specs (cruiser, jclass, garcia, cat) and `stepBoat`: sail lift/drag, hull resistance, heel, yaw, leeway, grounding; `catHeel` for the catamaran (roll about the leeward hull, crew on the trapeze `crewX`, flying a hull `fly`, capsize and automatic righting `capsized`/`capT`) |
 | `p1_world.js` | noise/fbm, `MAPS` (adriatic, arctic, tropic, odyssey), island shapes (`islandH`, kinds hill/mount/atoll/cay/volcano/mesa/coast), `depthAt`, Gerstner waves (`waveH`, `waveExtra` hook), wind & weather, the mythic mainland coast (`mythCoastZ`, `coastH`) |
 | `p2_render.js` | renderer, sky (scattering → cube render target used as IBL), ocean shader (shallows atlas of the 8 nearest islands, whirlpool uniform `uWhirl`), `patch()` for curvature + fog on materials, island meshes, vegetation, villages, icebergs, glow points (mode 0 steady, 1 lighthouse flash, 2 fire flicker) |
 | `p3a_core.js` | boat-building toolkit: materials `M`, hull/deck/coachroof/rig builders, `updateSails`, live helm instruments (canvas screens, analog brass dials), flags, `BUILDERS`, `setBoatModel` |
 | `p3b_boats.js` | the three boats: `BUILDERS.cruiser`, `.jclass` (1930s classic, wooden wheel, Kelvin-sphere binnacle, brass dials), `.garcia` (aluminium explorer, chartplotters, instrument pod, saloon) |
-| `p3_wake.js` | boat–water effects, all visual: stern wake ribbon, Kelvin bow-wave arms (19.5°), waterline foam collar (hull section bisected against `waveH`), see-through water over a submerged deck, bow/rail spray particles (own pool, not `emit()`), and `hullCut` — the ocean shader discards sea fragments inside the hull outline (cockpit, cabin, flooded side deck). Needs `BT.hull` (the lofted `H`, captured by `hullGeometry`) |
+| `p3c_cat.js` | `BUILDERS.cat`: 5.3 m racing catamaran (two hulls built once and copied to ±`BT.twin`, trampoline, beams, bridle, rotating wing mast, trapeze, tiller bar), `sailor()` figures; `inst()` poses the crew each frame and moves `helmEye` to the windward hull; `heelY` lifts the platform as she pivots on the lee hull |
+| `p3_wake.js` | boat–water effects, all visual: stern wake ribbon, Kelvin bow-wave arms (19.5°), waterline foam collar (hull section bisected against `waveH`), see-through water over a submerged deck, bow/rail spray particles (own pool, not `emit()`), and `hullCut` — the ocean shader discards sea fragments inside the hull outline (cockpit, cabin, flooded side deck). Needs `BT.hull` (the lofted `H`, captured by `hullGeometry`); with `BT.twin` everything runs per hull (twin stern trails, outer Kelvin arms, spray only from hulls in the water) |
 | `p7_myth.js` | Odyssey map static content, merged per island with `Bag`: temples, walled cities, theatres, harbours, ships, Trojan horse, episode landmarks, giant statues, smoke/mist (`softPuffs`) |
 | `p8_monsters.js` | animated monsters (all harmless): Polyphemus + Laestrygonian giants throwing boulders, Scylla's six necks, Charybdis whirlpool (shader + pull in `mythPhysics`), Sirens (+ song, autohelm lure), sea serpent |
 | `p4_game.js` | state, sky/time, boat selection, weather save/load, `build(mapId)` world rebuild, input, `physics()`, `updateVisuals()` (floating origin `O`) |
@@ -37,6 +38,7 @@ need a unique `customProgramCacheKey`.
 - Realistic wind, sea, light and boat behaviour on the normal maps; the **odyssey** map may be mythic and less realistic.
 - Wildlife: a bit more than in reality, but not overdone.
 - The **helm view** matters most for boat detail.
+- The catamaran's auto-trim plays the mainsheet to keep a hull just flying and never capsizes; with manual trim she can go over, and the crew rights her after ~10 s.
 - Monsters are scenery with harmless effects (near-miss boulders, splashes, whirlpool pull you can sail out of).
 - Phones must stay smooth: `LOWQ` flag lowers pixel ratio, sky-cube size and some effects; test portrait and landscape.
 - Distances are long on purpose; teleport (chart) exists for skipping.
