@@ -21,7 +21,7 @@ top-level `const`s are shared; a `const` used during `init()` must come from a f
 | `p2_render.js` | renderer, sky (scattering → cube render target used as IBL), ocean shader (shallows atlas of the 8 nearest islands, whirlpool uniform `uWhirl`), `patch()` for curvature + fog on materials, island meshes, vegetation, villages, icebergs, glow points (mode 0 steady, 1 lighthouse flash, 2 fire flicker) |
 | `p3a_core.js` | boat-building toolkit: materials `M`, hull/deck/coachroof/rig builders, `updateSails`, live helm instruments (canvas screens, analog brass dials), flags, `BUILDERS`, `setBoatModel` |
 | `p3b_boats.js` | the three boats: `BUILDERS.cruiser`, `.jclass` (1930s classic, wooden wheel, Kelvin-sphere binnacle, brass dials), `.garcia` (aluminium explorer, chartplotters, instrument pod, saloon) |
-| `p3_wake.js` | wake ribbon |
+| `p3_wake.js` | boat–water effects, all visual: stern wake ribbon, Kelvin bow-wave arms (19.5°), waterline foam collar (hull section bisected against `waveH`), see-through water over a submerged deck, bow/rail spray particles (own pool, not `emit()`), and `hullCut` — the ocean shader discards sea fragments inside the hull outline (cockpit, cabin, flooded side deck). Needs `BT.hull` (the lofted `H`, captured by `hullGeometry`) |
 | `p7_myth.js` | Odyssey map static content, merged per island with `Bag`: temples, walled cities, theatres, harbours, ships, Trojan horse, episode landmarks, giant statues, smoke/mist (`softPuffs`) |
 | `p8_monsters.js` | animated monsters (all harmless): Polyphemus + Laestrygonian giants throwing boulders, Scylla's six necks, Charybdis whirlpool (shader + pull in `mythPhysics`), Sirens (+ song, autohelm lure), sea serpent |
 | `p4_game.js` | state, sky/time, boat selection, weather save/load, `build(mapId)` world rebuild, input, `physics()`, `updateVisuals()` (floating origin `O`) |
@@ -45,7 +45,7 @@ need a unique `customProgramCacheKey`.
 
 Headless Chrome via Playwright with SwiftShader works. Set `window.__TEST = 1` before load to stop the main loop, then
 drive it through `window.__sail`: `selectMap(id)`, `selectBoatModel(id)`, `begin(false)`, `hours` + `updateSky(true)`,
-`teleport(x, z, heading)`, `advance(seconds)`, `mon(seconds)` (monsters), `cam.{yaw,pitch,dist,hy,hp}`, `toggleView()`
+`teleport(x, z, heading)`, `advance(seconds)` (physics only), `play(seconds, fps)` (physics + per-frame visuals, so wake/spray build up), `water()` (wake/spray/boat/camera objects), `mon(seconds)` (monsters), `cam.{yaw,pitch,dist,hy,hp}`, `toggleView()`
 (helm), `toggleChart()`, `render()`. Map building is asynchronous: wait until the `#go` button is enabled again.
 Check the console for errors after a live run on each map and boat.
 

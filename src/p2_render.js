@@ -189,6 +189,7 @@ function buildOcean(rippleTex, atlasTex) {
     uRip: { value: 0.5 }, uWind: { value: 4 }, uG: { value: gustU }, uCenter: { value: new THREE.Vector2() },
     uDeep: { value: new THREE.Vector3(...MAP.water.deep) }, uShal: { value: new THREE.Vector3(...MAP.water.shallow) }, uSand: { value: new THREE.Vector3(...MAP.water.sand) }, uSss: { value: new THREE.Vector3(...MAP.water.sss) },
     uBerg: { value: Array.from({ length: BERG_SHOW }, () => new THREE.Vector4(1e6, 1e6, 1, 0)) },
+    uHullInv: { value: hullCut.inv }, uHullDim: { value: hullCut.dim }, uHB: { value: hullCut.hb }, uSH: { value: hullCut.sh },
   }, U);
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
@@ -210,11 +211,17 @@ function buildOcean(rippleTex, atlasTex) {
     fragmentShader: `${WAVE_GLSL}
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
+    uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17];
     varying vec3 vW; varying vec2 vP;
     #include <logdepthbuf_pars_fragment>
     float gust(vec2 p){ return 1.0+uG[0].w*sin(dot(uG[0].xy,p)+uG[0].z)*sin(dot(uG[1].xy,p)+uG[1].z)+uG[2].w*sin(dot(uG[2].xy,p)+uG[2].z); }
     void main(){
       #include <logdepthbuf_fragment>
+      if(uHullDim.y>0.0){ // no sea inside the boat's hull (cockpit, cabin), nor just above a deck that is under water
+        vec3 hl=(uHullInv*vec4(vW,1.0)).xyz; float ht=(hl.z-uHullDim.x)/uHullDim.y;
+        if(ht>0.0&&ht<1.0&&hl.y>uHullDim.z){ float fi=ht*16.0; int i0=int(fi); int i1=min(i0+1,16); float fr=fi-float(i0);
+          float sh=mix(uSH[i0],uSH[i1],fr);
+          if(abs(hl.x)<mix(uHB[i0],uHB[i1],fr)*mix(0.86,1.0,clamp(hl.y/sh,0.0,1.0))-0.02&&hl.y<sh+uHullDim.w) discard; } }
       vec3 toC=uCam-vW; float dist=length(toC); vec3 V=toC/dist;
       float fp=length(fwidth(vP));
       vec3 n=vec3(0.0,1.0,0.0); float J=0.0;

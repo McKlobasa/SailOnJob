@@ -82,7 +82,7 @@ let BOAT_ID = 'cruiser';
 function selectBoatModel(id) {
   setBoatModel(id); BOAT_ID = BT.id;
   const sh = BT.shadow; Object.assign(sunLight.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh, near: 1, far: sh * 8 }); sunLight.shadow.camera.updateProjectionMatrix();
-  cam.dist = BT.cam.dist; wake.pts.length = 0;
+  cam.dist = BT.cam.dist; resetWake();
   Object.assign(B, { main: 0.5, jib: 0.5, reef: 0, boom: 0, jibAng: 0 });
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
@@ -119,7 +119,7 @@ function build(id) {
   resetLife();
   buildOcean(ripTex, atlasTex);
   buildMonsters(rng);
-  wake.mat.uniforms.uNorm.value = ripTex;
+  setWaterTex(ripTex);
   const gm = glowMaterial(); glowMats.push(gm);
   for (const I of ISL) { const l = glowPts.filter(g => g.isl === I); if (l.length) I.group.add(glowPoints(l, gm)); }
   wind.lastT = undefined; wind.gx = wind.gz = 0;
@@ -132,12 +132,12 @@ function build(id) {
 function teleportTo(x, z) {
   if (depthAt(x, z) > -3) { toast('That spot is land or too shallow — pick open water'); return false; }
   B.x = x; B.z = z; B.v = 0; B.r = 0; B.aground = false; track.push(null);
-  O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; wake.pts.length = 0; camHeading = B.heading * D2R;
+  O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = B.heading * D2R;
   lifeTeleport(); save();
   toast('Teleported · ' + where()); return true;
 }
 function resetBoat() {
-  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; wake.pts.length = 0;
+  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; resetWake();
   updateWind(hours, 0, O); startPosition();
   O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
 }
@@ -272,6 +272,7 @@ function updateVisuals(dtR) {
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);
   updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
+  updateBoatWater(B, simT, Math.min(0.1, dtR * (running ? voyage : 1)));
   // camera
   if (opt.view === 'chase') {
     camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);

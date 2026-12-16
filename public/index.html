@@ -766,6 +766,7 @@ function buildOcean(rippleTex, atlasTex) {
     uRip: { value: 0.5 }, uWind: { value: 4 }, uG: { value: gustU }, uCenter: { value: new THREE.Vector2() },
     uDeep: { value: new THREE.Vector3(...MAP.water.deep) }, uShal: { value: new THREE.Vector3(...MAP.water.shallow) }, uSand: { value: new THREE.Vector3(...MAP.water.sand) }, uSss: { value: new THREE.Vector3(...MAP.water.sss) },
     uBerg: { value: Array.from({ length: BERG_SHOW }, () => new THREE.Vector4(1e6, 1e6, 1, 0)) },
+    uHullInv: { value: hullCut.inv }, uHullDim: { value: hullCut.dim }, uHB: { value: hullCut.hb }, uSH: { value: hullCut.sh },
   }, U);
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
@@ -787,11 +788,17 @@ function buildOcean(rippleTex, atlasTex) {
     fragmentShader: `${WAVE_GLSL}
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
+    uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17];
     varying vec3 vW; varying vec2 vP;
     #include <logdepthbuf_pars_fragment>
     float gust(vec2 p){ return 1.0+uG[0].w*sin(dot(uG[0].xy,p)+uG[0].z)*sin(dot(uG[1].xy,p)+uG[1].z)+uG[2].w*sin(dot(uG[2].xy,p)+uG[2].z); }
     void main(){
       #include <logdepthbuf_fragment>
+      if(uHullDim.y>0.0){ // no sea inside the boat's hull (cockpit, cabin), nor just above a deck that is under water
+        vec3 hl=(uHullInv*vec4(vW,1.0)).xyz; float ht=(hl.z-uHullDim.x)/uHullDim.y;
+        if(ht>0.0&&ht<1.0&&hl.y>uHullDim.z){ float fi=ht*16.0; int i0=int(fi); int i1=min(i0+1,16); float fr=fi-float(i0);
+          float sh=mix(uSH[i0],uSH[i1],fr);
+          if(abs(hl.x)<mix(uHB[i0],uHB[i1],fr)*mix(0.86,1.0,clamp(hl.y/sh,0.0,1.0))-0.02&&hl.y<sh+uHullDim.w) discard; } }
       vec3 toC=uCam-vW; float dist=length(toC); vec3 V=toC/dist;
       float fp=length(fwidth(vP));
       vec3 n=vec3(0.0,1.0,0.0); float J=0.0;
@@ -1297,7 +1304,9 @@ function binnacle(x, sole, z, top, compass) {
 }
 
 // ---------- hull: lofted from sheer, half-beam and keel-line functions; painted stripes in the shader
+let lastHull = null; // the hull the current builder lofted (used by the boat–water effects)
 function hullGeometry(H) {
+  lastHull = H;
   const S = 72, R = 30, pos = [], sh = [], idx = [], zOf = t => H.z0 + t * H.loa;
   const strip = (ptf, side) => {
     const b0 = pos.length / 3;
@@ -1651,7 +1660,7 @@ function setBoatModel(id) {
   if (!BUILDERS[id]) id = 'cruiser';
   yacht.traverse(o => { if (o.geometry && o.geometry !== CYL) o.geometry.dispose(); if (o.material && !sharedMats.has(o.material) && o.material !== navMat) o.material.dispose(); });
   boat.remove(yacht); yacht = new THREE.Group(); boat.add(yacht);
-  BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id];
+  BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id]; BT.hull = lastHull;
   BT.rudders = BT.rudders || []; BT.wheels = BT.wheels || [];
 }
 // ---------- boat 1: 31 ft cruiser
@@ -2071,41 +2080,137 @@ BUILDERS.garcia = () => {
   navLights([0.2, H.sheer(0.02) + 0.82, zOf(0.02)], [0, ay + 2.3, AZ + 0.2], [0, 21.7, MAST_Z]);
   return { rig, wheels, compass, rudders, spin, flag, glow: [glowGlass, aftGlass], lamps: [saloonLamp], lights: [saloonLight], inst, helmEye: V(1.0, SOLE + 1.62, 6.18), cam: { dist: 40, h: 6.5 }, sternZ: 6.9, halfLen: 6.0, halfBeam: 2.2, wakeW: 1.35, shadow: 18, mastH: 21 };
 };
-// ---------- wake ribbon
-const WAKE_N = 160;
-const wake = { pts: [], geo: new THREE.BufferGeometry() };
-{
-  const pos = new Float32Array(WAKE_N * 2 * 3), at = new Float32Array(WAKE_N * 2 * 3), idx = [];
-  for (let i = 0; i < WAKE_N - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-  wake.geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); wake.geo.setAttribute('aW', new THREE.BufferAttribute(at, 3)); wake.geo.setIndex(idx);
-  wake.mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, uniforms: Object.assign({ uNorm: { value: null } }, U),
-    vertexShader: `attribute vec3 aW; varying vec3 vA; varying vec2 vXZ;
+// ---------- boat & water: stern wake ribbon, Kelvin bow-wave arms, waterline foam collar, leeward rail wash,
+// bow and rail spray, and a depth-only hull cap that keeps the sea surface out of the cockpit and cabin.
+const WAKE_N = 160, ARM_N = LOWQ ? 70 : 110, KELVIN = Math.tan(19.47 * D2R);
+const WASH_N = LOWQ ? 20 : 30, COL_C = [0, 0.3, 0.65, 1], DECK_X = [0.72, 0.84, 0.94, 1]; // collar: waterline → outboard; deck water: inboard → rail (fractions of half-beam)
+const SPRAY_N = LOWQ ? 260 : 640;
+const WATER_LIGHT = `vec3 l=uAmb*0.9+uSunCol*uSunE*max(uSun.y,0.0)*0.25;`;
+function waterMat(vert, frag, extra) {
+  return new THREE.ShaderMaterial(Object.assign({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: Object.assign({ uNorm: { value: null } }, U),
+    vertexShader: `${vert.decl}
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      void main(){ vA=aW; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);
+      void main(){ ${vert.body}
       #include <logdepthbuf_vertex>
       }`,
-    fragmentShader: `uniform sampler2D uNorm; uniform vec3 uAmb,uSunCol,uSun; uniform float uSunE; varying vec3 vA; varying vec2 vXZ;
+    fragmentShader: `uniform sampler2D uNorm; uniform vec3 uAmb,uSunCol,uSun; uniform float uSunE; ${frag.decl}
       #include <logdepthbuf_pars_fragment>
       void main(){
         #include <logdepthbuf_fragment>
-        float age=vA.x, s=vA.y, str=vA.z;
+        ${WATER_LIGHT}
+        ${frag.body}
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }, extra || {}));
+}
+function ribbonIdx(rows, cols, base, idx) { // quads of a rows×cols vertex grid
+  for (let i = 0; i < rows - 1; i++) for (let j = 0; j < cols - 1; j++) {
+    const a = base + i * cols + j, b = a + 1, c = a + cols, d = c + 1; idx.push(a, b, c, b, d, c);
+  }
+}
+function attrGeo(n, attrs, idx) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  for (const [name, size] of attrs) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(n * size), size));
+  if (idx) g.setIndex(idx); return g;
+}
+const wake = { pts: [], bow: [], D: 0 };
+{ // stern wake: churned foam that is brightest right behind the transom and spreads and fades over two minutes
+  const idx = []; ribbonIdx(WAKE_N, 2, 0, idx);
+  wake.geo = attrGeo(WAKE_N * 2, [['aW', 3]], idx);
+  wake.mat = waterMat({ decl: 'attribute vec3 aW; varying vec3 vA; varying vec2 vXZ;', body: 'vA=aW; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+    decl: 'varying vec3 vA; varying vec2 vXZ;',
+    body: `float age=vA.x, s=vA.y, str=vA.z;
         float n=texture2D(uNorm,vXZ/3.0).z*0.6+texture2D(uNorm,vXZ/1.3).z*0.4;
+        float fresh=exp(-age*110.0/5.0);
         float edge=smoothstep(1.0,0.55,abs(s));
-        float core=smoothstep(0.5,0.0,abs(s))*0.6;
-        float a=(edge*0.55+core)*pow(1.0-age,1.6)*smoothstep(0.3+age*0.4,0.8,n+0.25)*str;
-        vec3 l=uAmb*0.9+uSunCol*uSunE*max(uSun.y,0.0)*0.25;
-        gl_FragColor=vec4(l,clamp(a,0.0,0.85));
+        float core=smoothstep(0.5,0.0,abs(s))*(0.6+0.9*fresh);
+        float a=(edge*0.55+core)*pow(1.0-age,1.6)*smoothstep(0.3+age*0.4-fresh*0.25,0.8,n+0.25)*str;
+        gl_FragColor=vec4(l,clamp(a,0.0,0.9));`,
+  });
+  wake.mesh = new THREE.Mesh(wake.geo, wake.mat); wake.mesh.frustumCulled = false; wake.mesh.renderOrder = 2; scene.add(wake.mesh);
+}
+{ // Kelvin arms: two foam lines spreading from the bow at 19.5° with feathered diverging crests
+  const idx = []; ribbonIdx(ARM_N, 2, 0, idx); ribbonIdx(ARM_N, 2, ARM_N * 2, idx);
+  wake.armGeo = attrGeo(ARM_N * 4, [['aW', 4]], idx);
+  wake.armMat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+    decl: 'varying vec4 vA; varying vec2 vXZ;',
+    body: `float fade=vA.x, s=vA.y, str=vA.z, ph=vA.w;
+        float n=texture2D(uNorm,vXZ/2.4).z*0.6+texture2D(uNorm,vXZ/0.9).z*0.4;
+        float line=exp(-pow((s-0.35)*2.6,2.0))+0.35*exp(-pow((s+0.2)*2.2,2.0));
+        float crest=0.55+0.45*sin(ph*6.2832+s*2.0);
+        float a=line*crest*fade*str*smoothstep(0.42+0.3*(1.0-fade),0.85,n+0.22);
+        gl_FragColor=vec4(l,clamp(a,0.0,0.8));`,
+  });
+  wake.arms = new THREE.Mesh(wake.armGeo, wake.armMat); wake.arms.frustumCulled = false; wake.arms.renderOrder = 2; scene.add(wake.arms);
+}
+{ // foam collar round the waterline, and see-through water over the deck when the rail is under
+  const idx = []; ribbonIdx(WASH_N, 4, 0, idx); ribbonIdx(WASH_N, 4, WASH_N * 4, idx);
+  wake.colGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx);
+  wake.colMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+    decl: 'varying vec2 vF; varying vec2 vXZ;',
+    body: `float str=vF.x, froth=vF.y;
+        float n=texture2D(uNorm,vXZ/2.0).z*0.55+texture2D(uNorm,vXZ/0.7+0.37).z*0.45;
+        float foam=smoothstep(0.62-0.32*froth,0.85,n+0.25);
+        gl_FragColor=vec4(l,clamp(str*(foam*0.95+0.2*froth),0.0,0.92));`,
+  });
+  wake.collar = new THREE.Mesh(wake.colGeo, wake.colMat); wake.collar.frustumCulled = false; wake.collar.renderOrder = 2; scene.add(wake.collar);
+  wake.deckGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx.slice());
+  wake.deckMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+    decl: 'uniform vec3 uDeep; varying vec2 vF; varying vec2 vXZ;',
+    body: `float depth=vF.x, str=vF.y;
+        float n=texture2D(uNorm,vXZ/1.6).z*0.55+texture2D(uNorm,vXZ/0.6+0.21).z*0.45;
+        float wet=smoothstep(0.0,0.025,depth);
+        float edge=1.0-smoothstep(0.0,0.18,depth);
+        float foam=smoothstep(0.8-0.32*edge-0.08*str,0.92,n+0.25)*(0.3+0.7*edge);
+        vec3 sea=mix(l*vec3(0.06,0.3,0.28),uDeep*l*1.3,smoothstep(0.06,0.4,depth));
+        float a=wet*mix(0.62,0.94,smoothstep(0.0,0.35,depth));
+        gl_FragColor=vec4(mix(sea,l,foam),clamp(max(a,foam*wet),0.0,0.95));`,
+  }, { uniforms: Object.assign({ uNorm: { value: null }, uDeep: { value: new THREE.Vector3(0.02, 0.06, 0.08) } }, U) });
+  wake.deck = new THREE.Mesh(wake.deckGeo, wake.deckMat); wake.deck.frustumCulled = false; wake.deck.renderOrder = 3; scene.add(wake.deck);
+}
+const spray = { n: SPRAY_N, next: 0, px: new Float32Array(SPRAY_N * 3), pv: new Float32Array(SPRAY_N * 3), age: new Float32Array(SPRAY_N), life: new Float32Array(SPRAY_N), size: new Float32Array(SPRAY_N), wy: new Float32Array(SPRAY_N), mist: new Uint8Array(SPRAY_N), slam: 0, prevImm: null, sndT: 0 };
+{ // spray droplets and mist
+  spray.geo = attrGeo(SPRAY_N, [['aA', 2]]);
+  spray.mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: Object.assign({ uScale: { value: 600 } }, U),
+    vertexShader: `attribute vec2 aA; uniform float uScale; varying float vA, vS;
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; vS=step(aA.x,0.0); vA=aA.y*smoothstep(0.6,2.5+vS*3.0,-mv.z);
+        gl_PointSize=aA.y>0.0?clamp(abs(aA.x)*uScale/max(-mv.z,0.1),1.0,120.0):0.0;
+      #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: `uniform vec3 uAmb,uSunCol,uSun; uniform float uSunE; varying float vA, vS;
+      #include <logdepthbuf_pars_fragment>
+      void main(){
+        #include <logdepthbuf_fragment>
+        float r=length(gl_PointCoord-0.5)*2.0; float a=(vS>0.5?exp(-r*r*5.0):smoothstep(1.0,0.4,r))*vA; if(a<0.01) discard;
+        vec3 l=uAmb*1.25+uSunCol*uSunE*max(uSun.y,0.0)*0.32;
+        gl_FragColor=vec4(l,a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  wake.mesh = new THREE.Mesh(wake.geo, wake.mat); wake.mesh.frustumCulled = false; wake.mesh.renderOrder = 2; scene.add(wake.mesh);
+  spray.pts = new THREE.Points(spray.geo, spray.mat); spray.pts.frustumCulled = false; spray.pts.renderOrder = 3; scene.add(spray.pts);
+}
+function setWaterTex(tex) {
+  for (const m of [wake.mat, wake.armMat, wake.colMat, wake.deckMat]) m.uniforms.uNorm.value = tex;
+  wake.deckMat.uniforms.uDeep.value.set(...MAP.water.deep);
+}
+function resetWake() { wake.pts.length = 0; wake.bow.length = 0; wake.D = 0; spray.age.fill(0); spray.life.fill(0); spray.prevImm = null; }
+function shiftWake(dx, dz) {
+  for (const p of wake.pts) { p.x -= dx; p.z -= dz; }
+  for (const p of wake.bow) { p.x -= dx; p.z -= dz; }
+  for (let i = 0; i < spray.n; i++) { spray.px[i * 3] -= dx; spray.px[i * 3 + 2] -= dz; }
 }
 function updateWake(b, simT, lx, lz) {
   // b: boat state (abs coords), lx/lz: local position of stern
   const P = wake.pts, last = P[P.length - 1];
+  if (last && Math.hypot(last.x - lx, last.z - lz) > 60 * BT.wakeW) resetWake();
   if (!last || Math.hypot(last.x - lx, last.z - lz) > 2.2 * BT.wakeW) { P.push({ x: lx, z: lz, t: simT, s: Math.min(1, Math.max(0, b.u - 0.3) / 3), h: b.heading }); if (P.length > WAKE_N) P.shift(); }
   const pos = wake.geo.attributes.position.array, aw = wake.geo.attributes.aW.array;
   const n = P.length;
@@ -2122,7 +2227,150 @@ function updateWake(b, simT, lx, lz) {
   }
   wake.geo.attributes.position.needsUpdate = true; wake.geo.attributes.aW.needsUpdate = true;
 }
-function shiftWake(dx, dz) { for (const p of wake.pts) { p.x -= dx; p.z -= dz; } }
+const speedStr = u => { const s = Math.sqrt(BT.wakeW); return Math.max(0, Math.min(1, (u - 0.5 * s) / (2.8 * s))); };
+function updateArms(b, simT, bx, bz) { // bx/bz: local position of the bow entry
+  const P = wake.bow, sc = BT.wakeW, last = P[P.length - 1];
+  const D = last ? last.d + Math.hypot(bx - last.x, bz - last.z) : 0;
+  const str = speedStr(b.u), lam = Math.max(1.2 * sc, 0.5 * 6.283 * b.u * b.u / 9.81); // diverging-wave crest spacing
+  if (!last || D - last.d > 0.9 * sc) { P.push({ x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: last ? last.ph + (D - last.d) / lam : 0 }); if (P.length > ARM_N) P.shift(); }
+  const pos = wake.armGeo.attributes.position.array, aw = wake.armGeo.attributes.aW.array, n = P.length, L = ARM_N * 0.9 * sc;
+  const lp = P[n - 1];
+  for (let i = 0; i < ARM_N; i++) {
+    const live = i === 0, q = live ? { x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: lp ? lp.ph + (D - lp.d) / lam : 0 } : P[Math.max(0, n - i)];
+    const dd = D - q.d, age = simT - q.t, lat = KELVIN * dd, w = 0.25 * sc + 0.07 * dd;
+    const fade = Math.max(0, 1 - dd / L) * Math.exp(-age / 70) * Math.min(1, dd / (0.6 * sc) + 0.2);
+    const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
+    for (let side = 0; side < 2; side++) {
+      const sg = side ? 1 : -1, y = fade > 0 ? waveH(q.x + rx * sg * lat, q.z + rz * sg * lat) + 0.05 : 0;
+      for (let e = 0; e < 2; e++) {
+        const s = e ? 1 : -1, off = lat + s * w, x = q.x + rx * sg * off, z = q.z + rz * sg * off, k = (side * ARM_N * 2 + i * 2 + e);
+        pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+        aw[k * 4] = fade; aw[k * 4 + 1] = s; aw[k * 4 + 2] = (i > n) ? 0 : q.s; aw[k * 4 + 3] = q.ph;
+      }
+    }
+  }
+  wake.armGeo.attributes.position.needsUpdate = true; wake.armGeo.attributes.aW.needsUpdate = true;
+}
+function emitSpray(x, y, z, vx, vy, vz, size, life, mist, wy) {
+  const i = spray.next; spray.next = (i + 1) % spray.n;
+  spray.px[i * 3] = x; spray.px[i * 3 + 1] = y; spray.px[i * 3 + 2] = z;
+  spray.pv[i * 3] = vx; spray.pv[i * 3 + 1] = vy; spray.pv[i * 3 + 2] = vz;
+  spray.age[i] = 0; spray.life[i] = life; spray.size[i] = size; spray.mist[i] = mist ? 1 : 0; spray.wy[i] = wy;
+}
+function updateSpray(dt) {
+  const pos = spray.geo.attributes.position.array, att = spray.geo.attributes.aA.array, X = spray.px, V = spray.pv;
+  for (let i = 0; i < spray.n; i++) {
+    if (spray.age[i] >= spray.life[i]) { att[i * 2 + 1] = 0; continue; }
+    spray.age[i] += dt;
+    const m = spray.mist[i], drag = m ? 2.2 : 0.7, k3 = i * 3;
+    V[k3] += (wind.vx - V[k3]) * Math.min(1, drag * dt); V[k3 + 2] += (wind.vz - V[k3 + 2]) * Math.min(1, drag * dt);
+    if (m) V[k3 + 1] += (-0.25 - V[k3 + 1]) * Math.min(1, 1.5 * dt); else V[k3 + 1] -= 9.81 * dt;
+    X[k3] += V[k3] * dt; X[k3 + 1] += V[k3 + 1] * dt; X[k3 + 2] += V[k3 + 2] * dt;
+    if (!m && X[k3 + 1] < spray.wy[i] - 0.05 && V[k3 + 1] < 0) { spray.age[i] = spray.life[i]; att[i * 2 + 1] = 0; continue; }
+    const k = spray.age[i] / spray.life[i];
+    pos[k3] = X[k3]; pos[k3 + 1] = X[k3 + 1]; pos[k3 + 2] = X[k3 + 2];
+    att[i * 2] = m ? -spray.size[i] * (1 + k * 1.6) : spray.size[i];
+    att[i * 2 + 1] = m ? 0.1 * (1 - k) * Math.min(1, k * 10) : 0.85 * (1 - k * k);
+  }
+  spray.geo.attributes.position.needsUpdate = true; spray.geo.attributes.aA.needsUpdate = true;
+  spray.mat.uniforms.uScale.value = renderer.domElement.height / (2 * Math.tan(camera.fov * D2R / 2));
+}
+// The sea surface is cut away inside the hull outline up to a little above the deck (see HULL_CUT_GLSL in the ocean
+// shader), so it never shows in the cockpit or cabin, and water over a submerged deck is drawn by wake.deck instead.
+const hullCut = { inv: new THREE.Matrix4(), dim: new THREE.Vector4(0, 0, 0, 0), hb: new Array(17).fill(0), sh: new Array(17).fill(0) };
+function setHullCut() {
+  const H = BT.hull; wake.cutFor = BT; hullCut.dim.y = 0; if (!H) return;
+  hullCut.dim.set(H.z0, H.loa, 0.25, 0.9 * Math.sqrt(BT.wakeW)); // stern-to-bow span, lowest cut height (above the waterline), height above the deck
+  for (let i = 0; i <= 16; i++) { hullCut.hb[i] = H.halfBeam(i / 16); hullCut.sh[i] = H.sheer(i / 16); }
+}
+const _hm = new THREE.Matrix4(), _hv = new THREE.Vector3(), _hw = { x: 0, y: 0, z: 0 };
+function hullPt(H, t, s) { return H.chine ? (s < 0.5 ? H.bottom(t, s * 2) : H.top(t, s * 2 - 1)) : H.pt(t, s); }
+function toWorld(x, y, z) { _hv.set(x, y, z).applyMatrix4(_hm); _hw.x = _hv.x; _hw.y = _hv.y; _hw.z = _hv.z; return _hw; }
+// per frame: waterline foam, leeward deck wash, spray. dt is simulated seconds.
+function updateBoatWater(b, simT, dt) {
+  if (wake.cutFor !== BT) setHullCut();
+  const H = BT.hull; if (!H) return;
+  boat.updateMatrix(); _hm.copy(boat.matrix); hullCut.inv.copy(_hm).invert();
+  const sc = BT.wakeW, str = speedStr(b.u), hr = b.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
+  const bvx = b.u * fx + b.v * rx, bvz = b.u * fz + b.v * rz;
+  const lee = b.heel >= 0 ? 1 : -1;
+  const cp = wake.colGeo.attributes.position.array, ca = wake.colGeo.attributes.aF.array, dp = wake.deckGeo.attributes.position.array, da = wake.deckGeo.attributes.aF.array;
+  const ent = [null, null]; let railT = -1, railImm = 0, railP = null;
+  for (let side = 0; side < 2; side++) {
+    const sd = side ? 1 : -1;
+    // horizontal outward normal of this side
+    _hv.set(sd, 0, 0).transformDirection(_hm); let ox = _hv.x, oz = _hv.z; const ol = Math.hypot(ox, oz) || 1; ox /= ol; oz /= ol;
+    for (let i = 0; i < WASH_N; i++) {
+      const t = 0.03 + 0.95 * i / (WASH_N - 1), z = H.z0 + t * H.loa, hb = H.halfBeam(t), fb = H.sheer(t);
+      const sw = toWorld(sd * hb, fb, z), sx = sw.x, sy = sw.y, szw = sw.z, wy = waveH(sx, szw), imm = wy - sy;
+      // where does the water surface cut this hull section? bisection from keel (s=0) to sheer (s=1)
+      let wx = sx, wz = szw, wet = true;
+      if (imm < 0) {
+        const k0 = hullPt(H, t, 0), kw = toWorld(sd * k0[0], k0[1], z);
+        if (kw.y > wy) wet = false; // whole section clear of the water (overhangs)
+        else {
+          let lo = 0, hi = 1;
+          for (let it = 0; it < 9; it++) { const m = (lo + hi) / 2, p = hullPt(H, t, m), w = toWorld(sd * p[0], p[1], z); if (w.y < wy) lo = m; else hi = m; }
+          const p = hullPt(H, t, (lo + hi) / 2), w = toWorld(sd * p[0], p[1], z); wx = w.x; wz = w.z;
+        }
+      }
+      if (wet && !ent[side]) ent[side] = { t, x: wx, z: wz };
+      if (side === (lee > 0 ? 1 : 0) && imm > -0.03 && railT < 0) { railT = t; railImm = imm; railP = { x: sx, y: sy, z: szw, wy }; }
+      const bowF = 1 - smooth(0.04, 0.4, t), lean = (side === (lee > 0 ? 1 : 0)) ? 1 : 0;
+      const railF = smooth(-0.3 * sc, 0.06, imm) * (0.35 + 0.65 * str);
+      const collar = wet ? Math.min(1, str * (0.6 + 1.2 * bowF) + 0.6 * railF * lean) : 0;
+      const cw = (0.3 + 1.0 * str * (0.4 + bowF) + 0.3 * railF * lean) * sc;
+      for (let j = 0; j < 4; j++) {
+        const c = COL_C[j], k = (side * WASH_N + i) * 4 + j;
+        cp[k * 3] = wx + ox * c * cw; cp[k * 3 + 1] = wy + 0.04; cp[k * 3 + 2] = wz + oz * c * cw;
+        ca[k * 2] = collar * Math.pow(1 - c, 1.4); ca[k * 2 + 1] = 0.4 + 0.6 * (1 - c) * collar;
+        // deck water: the deck is flat athwartships at sheer height
+        const d = toWorld(sd * hb * DECK_X[j] * (j ? 1 : smooth(0.28, 0.45, t)), fb + 0.01, z), depth = wy - d.y; // full width on the foredeck, side decks only abreast the cockpit
+        dp[k * 3] = d.x; dp[k * 3 + 1] = Math.max(d.y + 0.015, wy + 0.01); dp[k * 3 + 2] = d.z;
+        da[k * 2] = depth; da[k * 2 + 1] = str;
+      }
+    }
+  }
+  for (const g of [wake.colGeo, wake.deckGeo]) { g.attributes.position.needsUpdate = true; g.attributes.aF.needsUpdate = true; }
+  // Kelvin arms start where the bow meets the water
+  const e0 = ent[0] || ent[1], e1 = ent[1] || ent[0];
+  if (e0) updateArms(b, simT, (e0.x + e1.x) / 2, (e0.z + e1.z) / 2);
+  else { const bw = toWorld(0, 0, H.z0 + 0.1 * H.loa); updateArms(b, simT, bw.x, bw.z); }
+  // spray
+  if (dt <= 0) { updateSpray(0); return; }
+  const bowT = e0 ? Math.min(e0.t, e1.t) : 0.1, bz = H.z0 + bowT * H.loa, bs = toWorld(0, H.sheer(bowT), bz), bwy = waveH(bs.x, bs.z), imm = bwy - bs.y;
+  const rate = spray.prevImm === null ? 0 : (imm - spray.prevImm) / dt; spray.prevImm = imm;
+  spray.slam = Math.max(spray.slam * Math.exp(-dt * 6), rate);
+  const slam = Math.max(0, spray.slam - 0.25) * Math.min(1, b.u / (1.5 * Math.sqrt(sc)));
+  const wl = LOWQ ? 0.5 : 1;
+  for (let side = 0; side < 2; side++) {
+    const sd = side ? 1 : -1, windward = (side === (lee > 0 ? 0 : 1)) ? 1 : 0.45;
+    const n = (str * str * 70 + slam * 160 * str) * windward * dt * wl * Math.sqrt(sc);
+    let cnt = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+    if (!cnt) continue;
+    _hv.set(sd, 0, -0.3).transformDirection(_hm); const ox = _hv.x, oz = _hv.z;
+    for (let q = 0; q < cnt; q++) {
+      const tt = bowT + Math.random() * 0.06, z = H.z0 + tt * H.loa, w = toWorld(sd * H.halfBeam(tt) * 0.9, 0, z), wy = waveH(w.x, w.z);
+      const up = (1 + Math.random() * 2.2) * (0.5 + Math.min(2, slam) * 0.8) * Math.sqrt(sc), out = (0.6 + Math.random() * 1.6) * (0.4 + 0.6 * str) * Math.sqrt(sc);
+      const mist = Math.random() < 0.22;
+      emitSpray(w.x, wy + 0.05, w.z, bvx + ox * out, up * (mist ? 0.5 : 1), bvz + oz * out,
+        mist ? (0.25 + Math.random() * 0.4) * Math.sqrt(sc) : (0.05 + Math.random() * 0.09) * Math.sqrt(sc), mist ? 1.6 + Math.random() : 0.9 + Math.random() * 0.8, mist, wy);
+    }
+  }
+  if (slam > 0.6 && str > 0.3 && simT - spray.sndT > 1.2) { spray.sndT = simT; if (opt.sound) sfx.splash(Math.min(0.5, 0.12 + slam * 0.12)); }
+  // spray peeling off the leeward rail where it is in the water
+  if (railP && b.u > 0.8) {
+    const n = 40 * Math.min(1, railImm * 4 + 0.35) * Math.min(1, b.u / 3) * dt * wl * Math.sqrt(sc);
+    let cnt = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+    _hv.set(lee, 0.6, 0).transformDirection(_hm); const ox = _hv.x, oz = _hv.z;
+    for (let q = 0; q < cnt; q++) {
+      const mist = Math.random() < 0.2, sp = 0.6 + Math.random() * 1.4;
+      emitSpray(railP.x + (Math.random() - 0.5) * 0.4, Math.max(railP.y, railP.wy) + 0.02, railP.z + (Math.random() - 0.5) * 0.4,
+        bvx * 0.9 + ox * sp, 0.8 + Math.random() * 1.6, bvz * 0.9 + oz * sp, mist ? 0.25 + Math.random() * 0.3 : 0.04 + Math.random() * 0.07, mist ? 1.4 : 0.8 + Math.random() * 0.5, mist, railP.wy);
+    }
+  }
+  updateSpray(dt);
+}
 // ---------- mythic route: Greek cities, temples, harbours and episode landmarks (static, merged per island)
 const MY = { m4: new THREE.Matrix4(), q: new THREE.Quaternion(), e: new THREE.Euler(), v: new THREE.Vector3(), sc: new THREE.Vector3(), nm: new THREE.Matrix3(), t: new THREE.Vector3(), ni: new WeakMap() };
 function niGeo(g) { let n = MY.ni.get(g); if (!n) { n = g.index ? g.toNonIndexed() : g; if (!n.attributes.normal) n.computeVertexNormals(); MY.ni.set(g, n); } return n; }
@@ -2822,7 +3070,7 @@ let BOAT_ID = 'cruiser';
 function selectBoatModel(id) {
   setBoatModel(id); BOAT_ID = BT.id;
   const sh = BT.shadow; Object.assign(sunLight.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh, near: 1, far: sh * 8 }); sunLight.shadow.camera.updateProjectionMatrix();
-  cam.dist = BT.cam.dist; wake.pts.length = 0;
+  cam.dist = BT.cam.dist; resetWake();
   Object.assign(B, { main: 0.5, jib: 0.5, reef: 0, boom: 0, jibAng: 0 });
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
@@ -2859,7 +3107,7 @@ function build(id) {
   resetLife();
   buildOcean(ripTex, atlasTex);
   buildMonsters(rng);
-  wake.mat.uniforms.uNorm.value = ripTex;
+  setWaterTex(ripTex);
   const gm = glowMaterial(); glowMats.push(gm);
   for (const I of ISL) { const l = glowPts.filter(g => g.isl === I); if (l.length) I.group.add(glowPoints(l, gm)); }
   wind.lastT = undefined; wind.gx = wind.gz = 0;
@@ -2872,12 +3120,12 @@ function build(id) {
 function teleportTo(x, z) {
   if (depthAt(x, z) > -3) { toast('That spot is land or too shallow — pick open water'); return false; }
   B.x = x; B.z = z; B.v = 0; B.r = 0; B.aground = false; track.push(null);
-  O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; wake.pts.length = 0; camHeading = B.heading * D2R;
+  O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = B.heading * D2R;
   lifeTeleport(); save();
   toast('Teleported · ' + where()); return true;
 }
 function resetBoat() {
-  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; wake.pts.length = 0;
+  Object.assign(B, newBoat()); simT = 0; hours = MAP.start; track.length = 0; resetWake();
   updateWind(hours, 0, O); startPosition();
   O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
 }
@@ -3012,6 +3260,7 @@ function updateVisuals(dtR) {
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);
   updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
+  updateBoatWater(B, simT, Math.min(0.1, dtR * (running ? voyage : 1)));
   // camera
   if (opt.view === 'chase') {
     camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);
@@ -3411,7 +3660,7 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; wake.pts.length = 0; camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, render: () => { updateSky(true); updateVisuals(0.016); renderer.render(scene, camera); } };
+window.__sail = { B, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, render: () => { updateSky(true); updateVisuals(0.016); renderer.render(scene, camera); } };
 init();
 // ---------- wildlife: birds, dolphins, whales, fish, turtles, seals (spawned around the boat)
 const LIFE = {

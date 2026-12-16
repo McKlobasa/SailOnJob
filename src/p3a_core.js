@@ -160,7 +160,9 @@ function binnacle(x, sole, z, top, compass) {
 }
 
 // ---------- hull: lofted from sheer, half-beam and keel-line functions; painted stripes in the shader
+let lastHull = null; // the hull the current builder lofted (used by the boat–water effects)
 function hullGeometry(H) {
+  lastHull = H;
   const S = 72, R = 30, pos = [], sh = [], idx = [], zOf = t => H.z0 + t * H.loa;
   const strip = (ptf, side) => {
     const b0 = pos.length / 3;
@@ -514,6 +516,6 @@ function setBoatModel(id) {
   if (!BUILDERS[id]) id = 'cruiser';
   yacht.traverse(o => { if (o.geometry && o.geometry !== CYL) o.geometry.dispose(); if (o.material && !sharedMats.has(o.material) && o.material !== navMat) o.material.dispose(); });
   boat.remove(yacht); yacht = new THREE.Group(); boat.add(yacht);
-  BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id];
+  BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id]; BT.hull = lastHull;
   BT.rudders = BT.rudders || []; BT.wheels = BT.wheels || [];
 }
