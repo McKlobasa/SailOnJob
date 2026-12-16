@@ -2081,15 +2081,33 @@ BUILDERS.garcia = () => {
   return { rig, wheels, compass, rudders, spin, flag, glow: [glowGlass, aftGlass], lamps: [saloonLamp], lights: [saloonLight], inst, helmEye: V(1.0, SOLE + 1.62, 6.18), cam: { dist: 40, h: 6.5 }, sternZ: 6.9, halfLen: 6.0, halfBeam: 2.2, wakeW: 1.35, shadow: 18, mastH: 21 };
 };
 // ---------- boat & water: stern wake ribbon, Kelvin bow-wave arms, waterline foam collar, leeward rail wash,
-// bow and rail spray, and a depth-only hull cap that keeps the sea surface out of the cockpit and cabin.
+// bow and rail spray, and the hull cut-out that keeps the sea surface out of the cockpit and cabin.
 const WAKE_N = 160, ARM_N = LOWQ ? 70 : 110, KELVIN = Math.tan(19.47 * D2R);
 const WASH_N = LOWQ ? 20 : 30, COL_C = [0, 0.3, 0.65, 1], DECK_X = [0.72, 0.84, 0.94, 1]; // collar: waterline → outboard; deck water: inboard → rail (fractions of half-beam)
 const SPRAY_N = LOWQ ? 260 : 640;
 const WATER_LIGHT = `vec3 l=uAmb*0.9+uSunCol*uSunE*max(uSun.y,0.0)*0.25;`;
-function waterMat(vert, frag, extra) {
-  return new THREE.ShaderMaterial(Object.assign({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: Object.assign({ uNorm: { value: null } }, U),
-    vertexShader: `${vert.decl}
+// Foam heights are computed on the GPU with the same Gerstner sum, distance fade, whirlpool and curvature as the ocean
+// vertex shader, so the foam rides the sea surface that is actually drawn (the CPU waveH has no distance fade).
+// A depth bias (metres toward the camera, growing with distance) covers the ocean mesh's coarse triangles; it is
+// smaller for foam that touches the hull so it does not show through the topsides.
+const SEA_Y_GLSL = `${WAVE_GLSL}
+  uniform vec2 uCenter; uniform vec4 uWhirl;
+  float seaY(vec2 xz){
+    float dist=length(xz-uCenter); vec2 p=xz; vec3 d;
+    for(int k=0;k<4;k++){ d=vec3(0.0);
+      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*5.0,L*10.0,dist));
+        float f=uWK[i]*dot(uWD[i],p)+uWP[i]; float c=cos(f); d.x+=uWQ[i]*a*uWD[i].x*c; d.z+=uWQ[i]*a*uWD[i].y*c; d.y+=a*sin(f); }
+      if(k<3) p=xz-d.xz; }
+    float wr=length(p-uWhirl.xy)/uWhirl.z; if(wr<1.0) d.y-=uWhirl.w*pow(1.0-wr,2.5);
+    vec2 cd=xz-cameraPosition.xz; return d.y-dot(cd,cd)*7.848e-8;
+  }`;
+const seaU = { uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P }, uCenter: { value: new THREE.Vector2() }, uWhirl: { value: new THREE.Vector4(1e6, 1e6, 1, 0) } };
+function waterMat(vert, frag, o = {}) {
+  const bias = o.bias || '0.0';
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: Object.assign({ uNorm: { value: null } }, o.uniforms || {}, seaU, U),
+    vertexShader: `${SEA_Y_GLSL}
+      ${vert.decl}
       #include <common>
       #include <logdepthbuf_pars_vertex>
       void main(){ ${vert.body}
@@ -2099,13 +2117,17 @@ function waterMat(vert, frag, extra) {
       #include <logdepthbuf_pars_fragment>
       void main(){
         #include <logdepthbuf_fragment>
+        #ifdef USE_LOGDEPTHBUF
+        gl_FragDepth=log2(max(vFragDepth-(${bias}),1.0))*logDepthBufFC*0.5;
+        #endif
         ${WATER_LIGHT}
         ${frag.body}
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
-  }, extra || {}));
+  });
 }
+const onSea = off => `vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position.x,seaY(position.xz)+${off},position.z,1.0);`;
 function ribbonIdx(rows, cols, base, idx) { // quads of a rows×cols vertex grid
   for (let i = 0; i < rows - 1; i++) for (let j = 0; j < cols - 1; j++) {
     const a = base + i * cols + j, b = a + 1, c = a + cols, d = c + 1; idx.push(a, b, c, b, d, c);
@@ -2121,7 +2143,7 @@ const wake = { pts: [], bow: [], D: 0 };
 { // stern wake: churned foam that is brightest right behind the transom and spreads and fades over two minutes
   const idx = []; ribbonIdx(WAKE_N, 2, 0, idx);
   wake.geo = attrGeo(WAKE_N * 2, [['aW', 3]], idx);
-  wake.mat = waterMat({ decl: 'attribute vec3 aW; varying vec3 vA; varying vec2 vXZ;', body: 'vA=aW; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+  wake.mat = waterMat({ decl: 'attribute vec3 aW; varying vec3 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.04') }, {
     decl: 'varying vec3 vA; varying vec2 vXZ;',
     body: `float age=vA.x, s=vA.y, str=vA.z;
         float n=texture2D(uNorm,vXZ/3.0).z*0.6+texture2D(uNorm,vXZ/1.3).z*0.4;
@@ -2130,13 +2152,13 @@ const wake = { pts: [], bow: [], D: 0 };
         float core=smoothstep(0.5,0.0,abs(s))*(0.6+0.9*fresh);
         float a=(edge*0.55+core)*pow(1.0-age,1.6)*smoothstep(0.3+age*0.4-fresh*0.25,0.8,n+0.25)*str;
         gl_FragColor=vec4(l,clamp(a,0.0,0.9));`,
-  });
+  }, { bias: '0.25+0.012*vFragDepth' });
   wake.mesh = new THREE.Mesh(wake.geo, wake.mat); wake.mesh.frustumCulled = false; wake.mesh.renderOrder = 2; scene.add(wake.mesh);
 }
 { // Kelvin arms: two foam lines spreading from the bow at 19.5° with feathered diverging crests
   const idx = []; ribbonIdx(ARM_N, 2, 0, idx); ribbonIdx(ARM_N, 2, ARM_N * 2, idx);
   wake.armGeo = attrGeo(ARM_N * 4, [['aW', 4]], idx);
-  wake.armMat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+  wake.armMat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.05') }, {
     decl: 'varying vec4 vA; varying vec2 vXZ;',
     body: `float fade=vA.x, s=vA.y, str=vA.z, ph=vA.w;
         float n=texture2D(uNorm,vXZ/2.4).z*0.6+texture2D(uNorm,vXZ/0.9).z*0.4;
@@ -2144,22 +2166,22 @@ const wake = { pts: [], bow: [], D: 0 };
         float crest=0.55+0.45*sin(ph*6.2832+s*2.0);
         float a=line*crest*fade*str*smoothstep(0.42+0.3*(1.0-fade),0.85,n+0.22);
         gl_FragColor=vec4(l,clamp(a,0.0,0.8));`,
-  });
+  }, { bias: '0.25+0.012*vFragDepth' });
   wake.arms = new THREE.Mesh(wake.armGeo, wake.armMat); wake.arms.frustumCulled = false; wake.arms.renderOrder = 2; scene.add(wake.arms);
 }
 { // foam collar round the waterline, and see-through water over the deck when the rail is under
   const idx = []; ribbonIdx(WASH_N, 4, 0, idx); ribbonIdx(WASH_N, 4, WASH_N * 4, idx);
   wake.colGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx);
-  wake.colMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+  wake.colMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; ' + onSea('0.04') }, {
     decl: 'varying vec2 vF; varying vec2 vXZ;',
     body: `float str=vF.x, froth=vF.y;
         float n=texture2D(uNorm,vXZ/2.0).z*0.55+texture2D(uNorm,vXZ/0.7+0.37).z*0.45;
         float foam=smoothstep(0.62-0.32*froth,0.85,n+0.25);
         gl_FragColor=vec4(l,clamp(str*(foam*0.95+0.2*froth),0.0,0.92));`,
-  });
+  }, { bias: '0.1+0.006*vFragDepth' });
   wake.collar = new THREE.Mesh(wake.colGeo, wake.colMat); wake.collar.frustumCulled = false; wake.collar.renderOrder = 2; scene.add(wake.collar);
   wake.deckGeo = attrGeo(WASH_N * 8, [['aF', 2]], idx.slice());
-  wake.deckMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.0);' }, {
+  wake.deckMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'float y=seaY(position.xz); vF=vec2(y-position.y,aF.y); vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position.x,max(position.y+0.015,y+0.01),position.z,1.0);' }, {
     decl: 'uniform vec3 uDeep; varying vec2 vF; varying vec2 vXZ;',
     body: `float depth=vF.x, str=vF.y;
         float n=texture2D(uNorm,vXZ/1.6).z*0.55+texture2D(uNorm,vXZ/0.6+0.21).z*0.45;
@@ -2169,7 +2191,7 @@ const wake = { pts: [], bow: [], D: 0 };
         vec3 sea=mix(l*vec3(0.06,0.3,0.28),uDeep*l*1.3,smoothstep(0.06,0.4,depth));
         float a=wet*mix(0.62,0.94,smoothstep(0.0,0.35,depth));
         gl_FragColor=vec4(mix(sea,l,foam),clamp(max(a,foam*wet),0.0,0.95));`,
-  }, { uniforms: Object.assign({ uNorm: { value: null }, uDeep: { value: new THREE.Vector3(0.02, 0.06, 0.08) } }, U) });
+  }, { bias: '0.0', uniforms: { uDeep: { value: new THREE.Vector3(0.02, 0.06, 0.08) } } });
   wake.deck = new THREE.Mesh(wake.deckGeo, wake.deckMat); wake.deck.frustumCulled = false; wake.deck.renderOrder = 3; scene.add(wake.deck);
 }
 const spray = { n: SPRAY_N, next: 0, px: new Float32Array(SPRAY_N * 3), pv: new Float32Array(SPRAY_N * 3), age: new Float32Array(SPRAY_N), life: new Float32Array(SPRAY_N), size: new Float32Array(SPRAY_N), wy: new Float32Array(SPRAY_N), mist: new Uint8Array(SPRAY_N), slam: 0, prevImm: null, sndT: 0 };
@@ -2198,6 +2220,7 @@ const spray = { n: SPRAY_N, next: 0, px: new Float32Array(SPRAY_N * 3), pv: new 
   spray.pts = new THREE.Points(spray.geo, spray.mat); spray.pts.frustumCulled = false; spray.pts.renderOrder = 3; scene.add(spray.pts);
 }
 function setWaterTex(tex) {
+  seaU.uCenter.value = oceanMat.uniforms.uCenter.value; seaU.uWhirl.value = oceanMat.uniforms.uWhirl.value; // same objects the ocean updates
   for (const m of [wake.mat, wake.armMat, wake.colMat, wake.deckMat]) m.uniforms.uNorm.value = tex;
   wake.deckMat.uniforms.uDeep.value.set(...MAP.water.deep);
 }
@@ -2221,7 +2244,7 @@ function updateWake(b, simT, lx, lz) {
     const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
     for (let s = 0; s < 2; s++) {
       const sg = s ? 1 : -1, x = q.x + rx * w * sg, z = q.z + rz * w * sg, k = (i * 2 + s) * 3;
-      pos[k] = x; pos[k + 1] = waveH(x, z) + 0.04; pos[k + 2] = z;
+      pos[k] = x; pos[k + 1] = 0; pos[k + 2] = z; // height comes from seaY() on the GPU
       aw[k] = age; aw[k + 1] = sg; aw[k + 2] = i >= n ? 0 : q.s;
     }
   }
@@ -2241,7 +2264,7 @@ function updateArms(b, simT, bx, bz) { // bx/bz: local position of the bow entry
     const fade = Math.max(0, 1 - dd / L) * Math.exp(-age / 70) * Math.min(1, dd / (0.6 * sc) + 0.2);
     const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
     for (let side = 0; side < 2; side++) {
-      const sg = side ? 1 : -1, y = fade > 0 ? waveH(q.x + rx * sg * lat, q.z + rz * sg * lat) + 0.05 : 0;
+      const sg = side ? 1 : -1, y = 0;
       for (let e = 0; e < 2; e++) {
         const s = e ? 1 : -1, off = lat + s * w, x = q.x + rx * sg * off, z = q.z + rz * sg * off, k = (side * ARM_N * 2 + i * 2 + e);
         pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
@@ -2326,7 +2349,7 @@ function updateBoatWater(b, simT, dt) {
         ca[k * 2] = collar * Math.pow(1 - c, 1.4); ca[k * 2 + 1] = 0.4 + 0.6 * (1 - c) * collar;
         // deck water: the deck is flat athwartships at sheer height
         const d = toWorld(sd * hb * DECK_X[j] * (j ? 1 : smooth(0.28, 0.45, t)), fb + 0.01, z), depth = wy - d.y; // full width on the foredeck, side decks only abreast the cockpit
-        dp[k * 3] = d.x; dp[k * 3 + 1] = Math.max(d.y + 0.015, wy + 0.01); dp[k * 3 + 2] = d.z;
+        dp[k * 3] = d.x; dp[k * 3 + 1] = d.y; dp[k * 3 + 2] = d.z;
         da[k * 2] = depth; da[k * 2 + 1] = str;
       }
     }
