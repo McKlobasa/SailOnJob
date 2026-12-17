@@ -278,6 +278,13 @@ function buildOcean(rippleTex, atlasTex) {
 const world = new THREE.Group(); scene.add(world);
 const srgb = (r, g, b) => [Math.pow(r, 2.2), Math.pow(g, 2.2), Math.pow(b, 2.2)];
 const glowPts = []; // {x,y,z (abs), r,g,b, size, mode, period, phase}
+// ground colour (linear). Several overlapping patch fields so no slope is one flat colour: moisture (valleys, low ground
+// and big patches), meadow/scrub patches, bare earth, rock that fades in with steepness. Blended, not thresholded.
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const GROUND = {
+  med: { dry: [0.55, 0.5, 0.33], meadow: [0.37, 0.43, 0.19], scrub: [0.25, 0.3, 0.14], forest: [0.17, 0.25, 0.1], forest2: [0.25, 0.3, 0.13], earth: [0.54, 0.35, 0.23], rock: [0.64, 0.62, 0.57], rock2: [0.5, 0.48, 0.44] },
+  greek: { dry: [0.66, 0.58, 0.38], meadow: [0.5, 0.5, 0.27], scrub: [0.34, 0.36, 0.19], forest: [0.21, 0.26, 0.12], forest2: [0.32, 0.34, 0.17], earth: [0.6, 0.4, 0.26], rock: [0.66, 0.62, 0.55], rock2: [0.52, 0.48, 0.42] },
+};
 function terrainColor(style, I, h, ny, x, z) {
   const v2 = fbm(x / 60, z / 60, I.seed + 400, 3);
   if (style === 'arctic') {
@@ -286,36 +293,135 @@ function terrainColor(style, I, h, ny, x, z) {
     if (glacier > 0.5 && (ny > 0.5 || h < 80)) return srgb(0.84 + v2 * 0.04, 0.9 + v2 * 0.03, 0.96);
     if ((h > snowline && ny > 0.55) || (h > snowline * 2.5 && ny > 0.35)) return srgb(0.92, 0.94, 0.97);
     if (h > snowline && ny > 0.42) return srgb(0.6, 0.62, 0.66);
-    if (ny < 0.74) return srgb(0.25 + v2 * 0.05, 0.245 + v2 * 0.05, 0.25 + v2 * 0.05);
-    if (h < 3 && ny > 0.9) return srgb(0.36, 0.35, 0.33);
-    if (h < 60) { const t = 0.5 + 0.5 * fbm(x / 150, z / 150, I.seed + 720, 3); return srgb(lerp(0.36, 0.28, t), lerp(0.34, 0.33, t), lerp(0.25, 0.19, t)); }
-    return srgb(0.4 + v2 * 0.05, 0.39 + v2 * 0.05, 0.37);
+    const p = fbm(x / 90, z / 90, I.seed + 730, 3), q = fbm(x / 35, z / 35, I.seed + 740, 2);
+    const rock = smooth(0.8, 0.68, ny), scree = [0.3 + v2 * 0.06, 0.295 + v2 * 0.06, 0.3 + v2 * 0.05];
+    let g;
+    if (h < 60) { // tundra: moss, heath, lichen, gravel
+      const t = 0.5 + 0.5 * fbm(x / 150, z / 150, I.seed + 720, 3);
+      g = mix3([0.36, 0.34, 0.25], [0.27, 0.33, 0.19], t);
+      g = mix3(g, [0.42, 0.33, 0.2], smooth(0.1, 0.35, p) * 0.7); // heath, rust-brown
+      g = mix3(g, [0.5, 0.46, 0.33], smooth(0.2, 0.45, q) * 0.5); // pale lichen
+      g = mix3(g, [0.38, 0.37, 0.35], smooth(-0.15, -0.4, p) * 0.8); // gravel
+      g = mix3(g, [0.36, 0.35, 0.33], smooth(3, 0.5, h) * (ny > 0.9 ? 1 : 0.5)); // beach shingle
+    } else g = mix3([0.4 + v2 * 0.05, 0.39 + v2 * 0.05, 0.37], [0.33, 0.33, 0.29], smooth(0, 0.3, p));
+    g = mix3(g, scree, rock);
+    return srgb(g[0], g[1], g[2]);
   }
   if (style === 'tropic') {
     if (h < 0.3) return srgb(0.66, 0.62, 0.52);
-    if (ny < 0.68 && h > 4) return srgb(0.27 + v2 * 0.04, 0.25 + v2 * 0.04, 0.23);
-    const t = 0.5 + v2 * 0.5, gr = [lerp(0.09, 0.17, t), lerp(0.24, 0.34, t), lerp(0.06, 0.1, t)], sa = [0.94, 0.9, 0.78], k = smooth(1.8, 3.2, h + v2 * 0.8);
-    return srgb(...sa.map((c, i) => lerp(c, gr[i], k)));
+    const p = fbm(x / 80, z / 80, I.seed + 430, 3), q = fbm(x / 240, z / 240, I.seed + 440, 3), t = 0.5 + v2 * 0.5;
+    let g = mix3([0.09, 0.24, 0.06], [0.17, 0.34, 0.1], t);
+    g = mix3(g, [0.3, 0.42, 0.13], smooth(0.05, 0.35, p) * 0.75); // light grass and ferns
+    g = mix3(g, [0.06, 0.18, 0.05], smooth(0.0, 0.3, q) * 0.7); // deep forest
+    g = mix3(g, [0.38, 0.33, 0.18], smooth(-0.25, -0.45, p) * 0.6); // dry grass, red soil
+    g = mix3(g, mix3([0.06, 0.19, 0.05], [0.12, 0.27, 0.07], 0.5 + v2), smooth(5, 12, h) * smooth(-0.4, 0.1, fbm(x / 60, z / 60, I.seed + 385, 2)) * 0.8); // jungle canopy seen from afar
+    g = mix3([0.94, 0.9, 0.78], g, smooth(1.8, 3.2, h + v2 * 0.8)); // beach
+    g = mix3(g, [0.27 + v2 * 0.04, 0.25 + v2 * 0.04, 0.23], smooth(0.74, 0.6, ny) * smooth(3, 5, h)); // basalt
+    return srgb(g[0], g[1], g[2]);
   }
-  const veg = fbm(x / 260, z / 260, I.seed + 300, 4);
-  if (style === 'greek') {
-    if (h < 0.3) return srgb(0.6, 0.56, 0.46);
-    if (h < 2.2 && ny > 0.85) return srgb(0.86, 0.8, 0.66);
-    if (ny < 0.7 || h < 6 && ny < 0.86) { const st = 0.5 + 0.5 * Math.sin(h * 0.21 + v2 * 3); return srgb(0.6 + v2 * 0.05 - st * 0.05, 0.56 + v2 * 0.05 - st * 0.05, 0.49 + v2 * 0.04 - st * 0.04); }
-    if (I.myth === 'lotus' && veg > -0.3) return srgb(0.32 + v2 * 0.05, 0.4, 0.16);
-    if (veg > 0.05 * (2 - (I.forest || 1)) && h < 420) { const t = 0.5 + v2 * 0.5; return srgb(lerp(0.2, 0.3, t), lerp(0.25, 0.32, t), lerp(0.11, 0.15, t)); }
-    const t = 0.5 + 0.5 * fbm(x / 140, z / 140, I.seed + 330, 3); return srgb(lerp(0.6, 0.5, t) + v2 * 0.04, lerp(0.52, 0.46, t), lerp(0.33, 0.28, t));
-  }
-  if (h < 0.3) return srgb(0.55, 0.53, 0.45);
-  if (h < 1.5 && ny > 0.9) return srgb(0.80, 0.77, 0.69);
-  if (ny < 0.72 || h < 5 && ny < 0.9) return srgb(0.63 + v2 * 0.05, 0.61 + v2 * 0.05, 0.56);
-  if (veg > -0.12 && h < I.peak * 0.92) { const t = 0.5 + v2 * 0.5; return srgb(lerp(0.17, 0.27, t), lerp(0.24, 0.31, t), lerp(0.10, 0.14, t)); }
-  return srgb(0.50 + v2 * 0.05, 0.47, 0.32);
+  const veg = fbm(x / 260, z / 260, I.seed + 300, 4), GK = style === 'greek', P = GROUND[GK ? 'greek' : 'med'];
+  if (h < 0.3) return GK ? srgb(0.6, 0.56, 0.46) : srgb(0.55, 0.53, 0.45);
+  const patch = fbm(x / 110, z / 110, I.seed + 340, 3), soil = fbm(x / 75, z / 75, I.seed + 360, 2), speck = fbm(x / 30, z / 30, I.seed + 370, 2);
+  const moist = fbm(x / 520, z / 520, I.seed + 350, 3) + 0.3 * (1 - smooth(0, I.peak * 0.7, h)) - (GK ? 0.15 : 0);
+  let g = mix3(P.dry, P.meadow, smooth(-0.1, 0.3, moist + patch * 0.6));
+  g = mix3(g, P.scrub, smooth(0.0, 0.25, patch - 0.3 * moist + 0.15) * 0.75);
+  if (I.myth === 'lotus') g = mix3(g, [0.42, 0.48, 0.2], smooth(-0.5, -0.2, veg));
+  const fth = GK ? 0.05 * (2 - (I.forest || 1)) : -0.05, f = smooth(fth - 0.09, fth + 0.05, veg) * (h < (GK ? 420 : I.peak * 0.92) ? 1 : 0); // under the trees
+  g = mix3(g, mix3(P.forest, P.forest2, 0.5 + v2 * 0.5 + 0.3 * patch), f);
+  g = mix3(g, P.earth, smooth(0.22, 0.4, soil) * (1 - 0.7 * f) * smooth(0.86, 0.95, ny) * 0.8); // bare red earth
+  const rock = Math.max(smooth(0.8, 0.66, ny), h < 6 ? smooth(0.92, 0.84, ny) : 0, smooth(0.3, 0.45, speck) * smooth(0.95, 0.82, ny) * 0.8);
+  const st = 0.5 + 0.5 * Math.sin(h * 0.21 + v2 * 3); // bedding in the rock
+  g = mix3(g, mix3(P.rock, P.rock2, st * 0.6 + 0.2 + v2 * 0.3), rock);
+  g = mix3(g, GK ? [0.86, 0.8, 0.66] : [0.8, 0.77, 0.69], smooth(2.2, 1.2, h) * smooth(0.82, 0.9, ny)); // beach
+  return srgb(g[0] + v2 * 0.03, g[1] + v2 * 0.03, g[2] + v2 * 0.02);
 }
 function islandColor(style, I, h, ny, x, z) { // terrain colour, darkened where the shore is wet
   const c = terrainColor(style, I, h, ny, x, z), f = smooth(-3, 0.3, h), wet = style === 'tropic' ? srgb(0.6, 0.58, 0.5) : [0.18, 0.2, 0.17];
   return [lerp(wet[0], c[0], f), lerp(wet[1], c[1], f), lerp(wet[2], c[2], f)];
 }
+const ICO = (() => { // unit icosahedron, outward-facing
+  const t = (1 + Math.sqrt(5)) / 2, v = [-1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, 0, 0, -1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, t, 0, -1, t, 0, 1, -t, 0, -1, -t, 0, 1];
+  for (let i = 0; i < 36; i += 3) { const l = Math.hypot(v[i], v[i + 1], v[i + 2]); v[i] /= l; v[i + 1] /= l; v[i + 2] /= l; }
+  return { v, f: [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1] };
+})();
+// ---------- trees: low-poly but tree-shaped (trunk + lumpy crown), one merged geometry per species, vertex-coloured
+// with darker lower/inner crown; instances add size and tint variation
+function treeGeo(seed, build) {
+  const r = mulberry(seed), pos = [], nor = [], col = [], idx = [], T = new THREE.Vector3(), N = new THREE.Vector3();
+  const bark = srgb(0.3, 0.24, 0.18);
+  const api = {
+    trunk(y0, y1, r0, r1, lx = 0, lz = 0) {
+      const b = pos.length / 3, S = 5;
+      for (let i = 0; i <= 1; i++) for (let k = 0; k < S; k++) {
+        const a = k / S * 6.283, rr = i ? r1 : r0; N.set(Math.cos(a), 0.15, Math.sin(a)).normalize();
+        pos.push(Math.cos(a) * rr + lx * i, i ? y1 : y0, Math.sin(a) * rr + lz * i); nor.push(N.x, N.y, N.z); col.push(...bark.map(c => c * (0.8 + 0.2 * i)));
+      }
+      for (let k = 0; k < S; k++) { const a = b + k, c = b + (k + 1) % S; idx.push(a, a + S, c, c, a + S, c + S); }
+    },
+    lobe(cx, cy, cz, rx, ry, rz, c0, crown) { // crown = [x, y, z, bottom, top]
+      const b = pos.length / 3;
+      for (let k = 0; k < 12; k++) {
+        const f = 0.82 + r() * 0.36;
+        T.set(cx + ICO.v[k * 3] * rx * f, cy + ICO.v[k * 3 + 1] * ry * f, cz + ICO.v[k * 3 + 2] * rz * f);
+        N.set(ICO.v[k * 3], ICO.v[k * 3 + 1], ICO.v[k * 3 + 2]).multiplyScalar(0.4).add(new THREE.Vector3(T.x - crown[0], (T.y - crown[1]) * 1.4, T.z - crown[2]).normalize().multiplyScalar(0.6)).normalize();
+        const up = Math.min(1, Math.max(0, (T.y - crown[3]) / (crown[4] - crown[3]))), out = Math.min(1, Math.hypot(T.x - crown[0], T.z - crown[2]) / (Math.max(rx, rz) * 2.2));
+        const sh = 0.5 + 0.35 * up + 0.25 * out, j = 0.92 + r() * 0.16;
+        pos.push(T.x, T.y, T.z); nor.push(N.x, N.y, N.z); col.push(c0[0] * sh * j, c0[1] * sh * j, c0[2] * sh);
+      }
+      for (let f = 0; f < 60; f++) idx.push(b + ICO.f[f]);
+    },
+  };
+  build(api, r);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
+  return g;
+}
+const TREES = { // unit height; built on first use
+  broad: () => treeGeo(11, (t, r) => { // oak, holm oak
+    const c = srgb(0.21, 0.29, 0.12), cr = [0, 0.64, 0, 0.32, 0.98];
+    t.trunk(-0.1, 0.45, 0.035, 0.022, 0.02, 0);
+    t.lobe(0, 0.68, 0, 0.27, 0.24, 0.27, c, cr);
+    for (let k = 0; k < 6; k++) { const a = k * 1.047 + r() * 0.5, d = 0.17 + r() * 0.08; t.lobe(Math.cos(a) * d, 0.48 + r() * 0.3, Math.sin(a) * d, 0.17 + r() * 0.05, 0.15 + r() * 0.04, 0.17 + r() * 0.05, c, cr); }
+  }),
+  pine: () => treeGeo(23, (t, r) => { // Aleppo / stone pine: tall bare trunk, flat crown
+    const c = srgb(0.17, 0.26, 0.13), cr = [0.05, 0.86, 0, 0.72, 0.98];
+    t.trunk(-0.1, 0.84, 0.028, 0.016, 0.06, 0.01);
+    t.lobe(0.05, 0.86, 0, 0.19, 0.11, 0.19, c, cr);
+    for (let k = 0; k < 6; k++) { const a = k * 1.047 + r() * 0.5, d = 0.15 + r() * 0.1; t.lobe(0.05 + Math.cos(a) * d, 0.78 + r() * 0.12, Math.sin(a) * d, 0.13 + r() * 0.05, 0.09 + r() * 0.03, 0.13 + r() * 0.05, c, cr); }
+    t.lobe(-0.06, 0.66, 0.05, 0.08, 0.05, 0.08, c, cr);
+  }),
+  cypress: () => treeGeo(37, (t, r) => {
+    const c = srgb(0.13, 0.2, 0.1), cr = [0, 0.55, 0, 0.1, 1];
+    t.trunk(-0.1, 0.2, 0.025, 0.02);
+    [[0.2, 0.11], [0.36, 0.12], [0.52, 0.105], [0.67, 0.085], [0.8, 0.06], [0.92, 0.035]].forEach(([y, w]) => t.lobe((r() - 0.5) * 0.02, y, (r() - 0.5) * 0.02, w, 0.12, w, c, cr));
+  }),
+  olive: () => treeGeo(41, (t, r) => { // short gnarled trunk, wide silvery crown
+    const c = srgb(0.38, 0.42, 0.29), cr = [0.04, 0.62, 0, 0.38, 0.95];
+    t.trunk(-0.1, 0.42, 0.06, 0.04, 0.08, -0.03);
+    t.lobe(0.04, 0.66, 0, 0.25, 0.18, 0.25, c, cr);
+    for (let k = 0; k < 5; k++) { const a = k * 1.257 + r() * 0.6, d = 0.2 + r() * 0.08; t.lobe(0.04 + Math.cos(a) * d, 0.52 + r() * 0.2, Math.sin(a) * d, 0.16 + r() * 0.05, 0.12 + r() * 0.04, 0.16 + r() * 0.05, c, cr); }
+  }),
+};
+const TREES_FAR = { // a trunk and one crown lobe, for islands far away
+  broad: () => treeGeo(12, t => { t.trunk(-0.1, 0.5, 0.04, 0.03); t.lobe(0, 0.7, 0, 0.42, 0.3, 0.42, srgb(0.2, 0.29, 0.11), [0, 0.7, 0, 0.4, 1]); }),
+  pine: () => treeGeo(24, t => { t.trunk(-0.1, 0.8, 0.03, 0.02, 0.06, 0); t.lobe(0.05, 0.84, 0, 0.36, 0.14, 0.36, srgb(0.16, 0.25, 0.12), [0.05, 0.84, 0, 0.7, 1]); }),
+  cypress: () => treeGeo(38, t => { t.lobe(0, 0.5, 0, 0.12, 0.5, 0.12, srgb(0.12, 0.19, 0.09), [0, 0.5, 0, 0, 1]); }),
+  olive: () => treeGeo(42, t => { t.trunk(-0.1, 0.4, 0.06, 0.04); t.lobe(0.04, 0.62, 0, 0.45, 0.28, 0.45, srgb(0.36, 0.4, 0.27), [0, 0.62, 0, 0.35, 0.95]); }),
+};
+function forestAt(I, x, z) { // 0..1 woodland (same field as the forest-floor colour)
+  const fth = MAP.style === 'greek' ? 0.05 * (2 - (I.forest || 1)) : -0.05;
+  return smooth(fth - 0.08, fth + 0.08, fbm(x / 260, z / 260, I.seed + 300, 4));
+}
+const clumpAt = (I, x, z) => 0.55 + 0.7 * fbm(x / 45, z / 45, I.seed + 380, 2); // stands and glades
+function treeKind(I, x, z, h, d, r) { // pines along the coast and in big stands, cypresses scattered (more in Greece, also alone in fields)
+  const GK = MAP.style === 'greek', pineness = fbm(x / 600, z / 600, I.seed + 390, 2) + 0.4 * (1 - smooth(8, 70, h));
+  const sp = r() < (GK ? 0.13 : 0.06) || (d < 0.3 && GK && r() < 0.4) ? 'cypress' : pineness > 0.12 ? 'pine' : 'broad';
+  return h < 4 && sp !== 'pine' ? null : sp;
+}
+const TREE_TINT = { broad: [0.75, 0.5], pine: [0.8, 0.35], cypress: [0.8, 0.3], olive: [0.85, 0.25] }, TREE_SIZE = { broad: [6, 11], pine: [9, 16], cypress: [9, 17], olive: [4, 7] }, TREE_WIDE = { broad: [0.9, 1.25], pine: [0.75, 1.1], cypress: [0.85, 1.15], olive: [1.1, 1.45] };
+const TREE_GEO = {};
+const treeGeoOf = (k, far) => TREE_GEO[k + far] || (TREE_GEO[k + far] = (far ? TREES_FAR : TREES)[k]());
 function palmGeos() {
   const tr = new THREE.CylinderGeometry(0.17, 0.27, 1, 7, 8); tr.translate(0, 0.5, 0);
   const P = tr.attributes.position; for (let k = 0; k < P.count; k++) { const y = P.getY(k); P.setX(k, P.getX(k) + 1.4 * y * y); }
@@ -336,6 +442,7 @@ function buildIslands(rng) {
   const style = MAP.style, AN = ISL.length, atlas = new Uint8Array(AN * 128 * 128 * 4);
   const terrainMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: style === 'arctic' ? 0.8 : 0.95, metalness: 0 }));
   const leafMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }));
+  const treeMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
   const frondMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.85, side: THREE.DoubleSide }));
   const trunkMat = patch(new THREE.MeshStandardMaterial({ color: 0x6b5843, roughness: 0.95 }));
   const wallMat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }));
@@ -371,32 +478,43 @@ function buildIslands(rng) {
     const grad = (lx, lz) => { const e = 6; return Math.hypot(sampleI(I, lx + e, lz) - sampleI(I, lx - e, lz), sampleI(I, lx, lz + e) - sampleI(I, lx, lz - e)) / (2 * e); };
     // vegetation
     if (style === 'med' || style === 'greek') {
-      const GK = style === 'greek', maxT = Math.min(GK ? 3200 : 2600, Math.round(I.R * I.R / I.asp / 2500 * (I.forest || 1))), trees = [];
-      for (let tries = 0; tries < maxT * 6 && trees.length < maxT; tries++) {
-        const lx = (rng() * 2 - 1) * I.E, lz = (rng() * 2 - 1) * I.E, h = sampleI(I, lx, lz);
-        if (h < 4 || h > (GK ? Math.min(I.peak * 0.9, 430) : I.peak * 0.9) || grad(lx, lz) > 0.6) continue;
-        if (fbm(lx / 260, lz / 260, I.seed + 300, 4) < (GK ? 0.05 * (2 - (I.forest || 1)) : -0.05)) continue;
-        trees.push([lx, h, lz]);
+      // woods with clumps and glades, pines along the coast, cypresses scattered, olive groves (greek) on low gentle ground, lone trees in meadows
+      const GK = style === 'greek', top = GK ? Math.min(I.peak * 0.9, 430) : I.peak * 0.9;
+      const maxT = Math.round(Math.min(GK ? 14000 : 12000, I.R * I.R / I.asp / 260 * (I.forest || 1)) * (LOWQ ? 0.5 : 1)), L = { broad: [], pine: [], cypress: [], olive: [] };
+      let n = 0;
+      for (let tries = 0; tries < maxT * 10 && n < maxT; tries++) {
+        let lx = (rng() * 2 - 1) * I.E, lz = (rng() * 2 - 1) * I.E;
+        const orchard = GK && fbm(lx / 300, lz / 300, I.seed + 395, 2) > 0.12;
+        if (orchard) { lx = Math.round(lx / 9) * 9 + (rng() - 0.5) * 1.5; lz = Math.round(lz / 9) * 9 + (rng() - 0.5) * 1.5; }
+        const h = sampleI(I, lx, lz), gr = grad(lx, lz);
+        if (h < 2.5 || h > top || gr > 0.65) continue;
+        const d = forestAt(I, lx, lz);
+        let sp;
+        if (orchard && h < 120 && gr < 0.25 && d < 0.6) sp = 'olive';
+        else if (rng() > Math.max(d * clumpAt(I, lx, lz), 0.035) || !(sp = treeKind(I, lx, lz, h, d, rng))) continue;
+        L[sp].push([lx, h, lz]); n++;
       }
-      const nC = Math.floor(trees.length * (GK ? 0.3 : 0.22));
-      const tb = new THREE.InstancedMesh(blob, leafMat, Math.max(1, trees.length - nC)), tc = new THREE.InstancedMesh(cone, leafMat, Math.max(nC, 1));
-      tb.count = trees.length - nC; tc.count = nC;
-      trees.forEach(([x, h, z], k) => {
-        const cy = k < nC, s = 0.7 + rng() * 0.8;
-        if (cy) sc.set(2.2 * s, 11 * s, 2.2 * s); else sc.set((4 + rng() * 4) * s, (3.5 + rng() * 3) * s, (4 + rng() * 4) * s);
-        q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.8, z), q, sc);
-        const t = rng(); if (GK && !cy) col.setRGB(lerp(0.2, 0.3, t), lerp(0.24, 0.3, t), lerp(0.14, 0.18, t), THREE.SRGBColorSpace); else col.setRGB(lerp(0.10, 0.2, t), lerp(0.16, 0.24, t), lerp(0.06, 0.09, t), THREE.SRGBColorSpace);
-        if (cy) { tc.setMatrixAt(k, m4); tc.setColorAt(k, col); } else { tb.setMatrixAt(k - nC, m4); tb.setColorAt(k - nC, col); }
-      });
-      [tb, tc].forEach(m => { m.frustumCulled = false; grp.add(m); });
+      const tint = TREE_TINT, size = TREE_SIZE, wide = TREE_WIDE;
+      for (const sp in L) {
+        const list = L[sp]; if (!list.length) continue;
+        const m = new THREE.InstancedMesh(treeGeoOf(sp, ''), treeMat, list.length);
+        (I.trees || (I.trees = [])).push({ m, sp, n: list.length }); // treeLod() swaps in the far geometry and thins far forests (instances are in random order)
+        list.forEach(([x, h, z], k) => {
+          const H = lerp(size[sp][0], size[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(wide[sp][0], wide[sp][1], rng());
+          q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W * (0.9 + rng() * 0.2)));
+          const [t0, tr] = tint[sp], t = t0 + rng() * tr, w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+        });
+        m.frustumCulled = false; grp.add(m);
+      }
     } else if (style === 'tropic') {
       const palms = [], bush = [], area = I.kind === 'volcano' ? I.R * I.R / I.asp : I.R * I.R / I.asp * 0.6;
-      const maxP = Math.min(2400, Math.round(area / 1500));
-      for (let tries = 0; tries < maxP * 40 && palms.length + bush.length < maxP; tries++) {
+      const maxP = Math.round(Math.min(12000, area / 250) * (LOWQ ? 0.5 : 1));
+      for (let tries = 0; tries < maxP * 30 && palms.length + bush.length < maxP; tries++) {
         const lx = (rng() * 2 - 1) * I.E, lz = (rng() * 2 - 1) * I.E, h = sampleI(I, lx, lz);
-        if (h < 1.1 || grad(lx, lz) > 0.5) continue;
-        if (h < 25) { if (fbm(lx / 120, lz / 120, I.seed + 330, 3) > -0.25 || h > 2.5) palms.push([lx, h, lz]); }
-        else if (h < I.peak * 0.95) bush.push([lx, h, lz]);
+        if (h < 1.1 || grad(lx, lz) > 0.55 || h > I.peak * 0.95) continue;
+        if (rng() > (0.45 + 0.55 * fbm(lx / 60, lz / 60, I.seed + 385, 2)) * (h < 4 ? 1 : 0.9)) continue; // groves and clearings
+        if (h < 2.5 && fbm(lx / 120, lz / 120, I.seed + 330, 3) > -0.25) continue;
+        if (h < 14 || rng() < 0.3) palms.push([lx, h, lz]); else bush.push([lx, h, lz]); // palms on the coast, broadleaf forest with palms inland
       }
       const pt = new THREE.InstancedMesh(palmTrunk, trunkMat, Math.max(1, palms.length)), pc = new THREE.InstancedMesh(palmCrown, frondMat, Math.max(1, palms.length));
       pt.count = pc.count = palms.length;
@@ -407,8 +525,12 @@ function buildIslands(rng) {
         q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x + ox, h - 0.3 + H, z + oz), q, sc.set(s, s, s)); pc.setMatrixAt(k, m4);
         const t = rng(); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace); pc.setColorAt(k, col);
       });
-      const tb = new THREE.InstancedMesh(blob, leafMat, Math.max(1, bush.length)); tb.count = bush.length;
-      bush.forEach(([x, h, z], k) => { q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 1, z), q, sc.set(6 + rng() * 6, 5 + rng() * 4, 6 + rng() * 6)); tb.setMatrixAt(k, m4); const t = rng(); col.setRGB(lerp(0.07, 0.14, t), lerp(0.2, 0.3, t), lerp(0.05, 0.08, t), THREE.SRGBColorSpace); tb.setColorAt(k, col); });
+      const tb = new THREE.InstancedMesh(treeGeoOf('broad', ''), treeMat, Math.max(1, bush.length)); tb.count = bush.length;
+      bush.forEach(([x, h, z], k) => {
+        const H = 8 + rng() * 9, W = H * (1 + rng() * 0.4); q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W)); tb.setMatrixAt(k, m4);
+        const t = 0.75 + rng() * 0.45, w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6));
+      });
+      I.trees = [{ m: tb, sp: 'broad', n: bush.length }];
       [pt, pc, tb].forEach(m => { m.frustumCulled = false; grp.add(m); });
     }
     // village

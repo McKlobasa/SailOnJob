@@ -8,13 +8,8 @@
 // are left out of its index (cutBase). Tiles are built a few milliseconds per frame (a generator), nearest first.
 const DET = {
   step: LOWQ ? 5 : 3, tile: 180, r0: LOWQ ? 110 : 190, r1: LOWQ ? 250 : 420, budget: LOWQ ? 2.5 : 4,
-  rocks: LOWQ ? 60 : 170, shrubs: LOWQ ? 110 : 300, mat: null, gen: null,
+  rocks: LOWQ ? 60 : 170, shrubs: LOWQ ? 110 : 300, trees: LOWQ ? 90 : 220, mat: null, gen: null,
 };
-const ICO = (() => { // unit icosahedron, outward-facing
-  const t = (1 + Math.sqrt(5)) / 2, v = [-1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, 0, 0, -1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, t, 0, -1, t, 0, 1, -t, 0, -1, -t, 0, 1];
-  for (let i = 0; i < 36; i += 3) { const l = Math.hypot(v[i], v[i + 1], v[i + 2]); v[i] /= l; v[i + 1] /= l; v[i + 2] /= l; }
-  return { v, f: [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1] };
-})();
 let DET_TEX = null;
 function detailTexture() { // tiling noise: R fine grain, G small clumps, B mid patches, A dry/lush; each channel tiles with the texture
   const n = 256, d = new Uint8Array(n * n * 4);
@@ -41,10 +36,12 @@ function detailMaterial() {
     sh.uniforms.uLod = lod; sh.uniforms.uOrg = DET.org; sh.uniforms.uDet = tex;
     sh.vertexShader = 'attribute vec4 aCo; attribute vec3 aCc; uniform vec2 uLod;\n' + sh.vertexShader
       .replace('#include <color_vertex>', `#include <color_vertex>
-        float lodM = smoothstep(uLod.x, uLod.y, length((modelMatrix * vec4(position, 1.0)).xz - cameraPosition.xz));
+        float lodD = length((modelMatrix * vec4(position, 1.0)).xz - cameraPosition.xz), lodM = smoothstep(uLod.x, uLod.y, lodD);
+        bool lodT = aCo.x < -5000.0; // a baked tree: sinks into the ground only at the far edge, where the island's own trees take over
+        float lodY = lodT ? aCo.x + 10000.0 : aCo.x, lodMY = lodT ? smoothstep(uLod.y * 0.75, uLod.y, lodD) : lodM;
         vColor.rgb = mix(vColor.rgb, aCc, lodM);`)
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = normalize(mix(normal, aCo.yzw, lodM));')
-      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, mix(position.y, aCo.x, lodM), position.z);');
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, mix(position.y, lodY, lodMY), position.z);');
     // per-pixel ground texture near the camera: grain, clumps, dry patches and a bump, projected along cliff faces
     sh.fragmentShader = 'uniform vec2 uLod, uOrg; uniform sampler2D uDet;\n' + sh.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       { // no branches here: the bump needs screen-space derivatives
@@ -206,6 +203,7 @@ function* detailTile(I, T) {
     const pr = steep ? 0.5 : shore ? (style === 'tropic' && ny > 0.97 ? 0.03 : 0.35) : style === 'arctic' ? 0.4 : 0.07;
     if (rng() > pr) continue;
     const r = 0.35 + Math.pow(rng(), 2.2) * (shore ? 2.4 : 1.6), hy = r * (0.5 + rng() * 0.35);
+    if (t % 40 === 0) yield;
     blob(lx, h - hy * 0.3, lz, r * (0.8 + rng() * 0.4), hy, r * (0.8 + rng() * 0.4), true, rc, 0.45);
   }
   if (sc) for (let t = 0; t < DET.shrubs; t++) {
@@ -214,7 +212,31 @@ function* detailTile(I, T) {
     if (normalAt(Math.round((lx - lx0) / ss), Math.round((lz - lz0) / ss), nv)[1] < 0.8) continue;
     if (style !== 'tropic' && fbm(lx / 260, lz / 260, I.seed + 300, 4) < (style === 'greek' ? 0.05 * (2 - (I.forest || 1)) - 0.18 : -0.2)) continue;
     const r = 0.5 + rng() * 1.2, k = rng(), c0 = sc[0].map((v, i) => lerp(v, sc[1][i], k));
+    if (t % 60 === 0) yield;
     blob(lx, h - 0.15, lz, r * (0.8 + rng() * 0.4), r * (0.55 + rng() * 0.3), r * (0.8 + rng() * 0.4), false, c0, 0.3);
+  }
+  if (style !== 'arctic') { // extra trees near the boat, so woods look like woods up close
+    const TR = style === 'tropic', top = style === 'greek' ? Math.min(I.peak * 0.9, 430) : I.peak * 0.9, nm = new THREE.Matrix3(), P = new THREE.Vector3(), Nv = new THREE.Vector3();
+    for (let t = 0, nt = 0; t < DET.trees * 3 && nt < DET.trees; t++) {
+      const lx = lx0 + rng() * MX * ss, lz = lz0 + rng() * MZ * ss, h = sample(lx, lz);
+      if (h < 2.5 || h > top) continue;
+      if (normalAt(Math.round((lx - lx0) / ss), Math.round((lz - lz0) / ss), nv)[1] < 0.75) continue;
+      const d = TR ? smooth(5, 12, h) : forestAt(I, lx, lz);
+      if (rng() > d * clumpAt(I, lx, lz) * 0.9 + 0.01) continue;
+      const sp = TR ? 'broad' : treeKind(I, lx, lz, h, d, rng); if (!sp) continue;
+      const G = treeGeoOf(sp, ''), gp = G.attributes.position.array, gn = G.attributes.normal.array, gc = G.attributes.color.array, gi = G.index.array;
+      const H = lerp(TREE_SIZE[sp][0], TREE_SIZE[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(TREE_WIDE[sp][0], TREE_WIDE[sp][1], rng());
+      q.setFromAxisAngle(p.set(0, 1, 0), rng() * 6.28); m4.compose(p.set(lx, h - 0.3, lz), q, sv.set(W, H, W * (0.9 + rng() * 0.2))); nm.getNormalMatrix(m4);
+      const tt = TREE_TINT[sp][0] + rng() * TREE_TINT[sp][1], w = (rng() - 0.5) * 0.25, tr = TR ? [tt * lerp(0.6, 0.95, w + 0.5), tt * 1.25, tt * 0.6] : [tt * (1 + w), tt, tt * (1 - w * 0.6)], b0 = pos.length / 3;
+      for (let k = 0; k < gp.length; k += 3) {
+        P.set(gp[k], gp[k + 1], gp[k + 2]).applyMatrix4(m4); Nv.set(gn[k], gn[k + 1], gn[k + 2]).applyMatrix3(nm).normalize();
+        const r = gc[k] * tr[0], g = gc[k + 1] * tr[1], b = gc[k + 2] * tr[2];
+        cm[0] = h - 0.3 - 10000; cm[1] = Nv.x; cm[2] = Nv.y; cm[3] = Nv.z; cm[4] = r; cm[5] = g; cm[6] = b;
+        push(P.x, P.y, P.z, Nv.x, Nv.y, Nv.z, r, g, b);
+      }
+      for (let k = 0; k < gi.length; k++) idx.push(b0 + gi[k]);
+      if (++nt % 25 === 0) yield;
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
@@ -240,10 +262,17 @@ function cutBase(I) { // coarse triangles that are not under a finished detail t
   for (let t = 0, k = 0; k < tt.length; t += 3, k++) if (!R[tt[k]]) { out[n] = tri[t]; out[n + 1] = tri[t + 1]; out[n + 2] = tri[t + 2]; n += 3; }
   I.base.setDrawRange(0, n); I.base.index.needsUpdate = true; I.dDirty = 0;
 }
+function treeLod(cx, cz) { // per island: full trees near, one-lobe trees from 1.4 km, fewer of them beyond 6 km
+  for (const I of ISL) if (I.trees) {
+    const d = Math.hypot(Math.max(0, Math.abs(cx - I.x) - I.E), Math.max(0, Math.abs(cz - I.z) - I.E)), far = d > 1400 ? 'f' : '', keep = d > 6000 ? 0.4 : 1;
+    for (const t of I.trees) { t.m.geometry = treeGeoOf(t.sp, far); t.m.count = Math.ceil(t.n * keep); }
+  }
+}
 function updateDetail(force) {
   if (!DET.mat) return;
   DET.org.value.set(((O.x % 2880) + 2880) % 2880, ((O.z % 2880) + 2880) % 2880); // 2880 m: a multiple of every texture period
   const cx = camera.position.x + O.x, cz = camera.position.z + O.z, RR = DET.r1 + 30, RE = RR + 160, want = [];
+  treeLod(cx, cz);
   for (const I of ISL) {
     if (!I.dTiles) continue;
     const lx = cx - I.x, lz = cz - I.z, TN = I.dTN, w = I.dC * I.st;

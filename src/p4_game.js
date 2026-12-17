@@ -102,7 +102,7 @@ function clearWorld() {
   world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   world.clear(); glowPts.length = 0; glowMats.length = 1; iceSmall = null;
   if (ripTex) ripTex.dispose(); if (atlasTex) atlasTex.dispose();
-  for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; }
+  for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; I.trees = null; }
   DET.mat = null; DET.gen = null;
 }
 function build(id) {
