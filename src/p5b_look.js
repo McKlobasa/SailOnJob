@@ -44,6 +44,15 @@ const glowDown = postMat(`
   vec3 tap(vec2 o){ vec3 c = texture2D(tSrc, vUv + o * uPx).rgb; c = clean(c); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return c * (0.05 + 1.1 * smoothstep(0.6, 1.0, l)); }
   void main(){ gl_FragColor = vec4((tap(vec2(-1.0,-1.0)) + tap(vec2(1.0,-1.0)) + tap(vec2(-1.0,1.0)) + tap(vec2(1.0,1.0))) * 0.25, 1.0); }`,
   { tSrc: { value: null }, uPx: { value: new THREE.Vector2() } });
+// sun shafts: march from each pixel toward the sun across the quarter-res bright pass. Bright sky around the sun streams
+// outward; sails, masts, rigging, land and clouds in front of it leave dark gaps, so light fans out past them
+const sunRays = postMat(`
+  uniform sampler2D tSrc; uniform vec2 uSunP; uniform float uAsp; varying vec2 vUv;
+  void main(){ vec2 dv=(uSunP-vUv)/${LOWQ ? 16 : 26}.0; vec2 p=vUv; float w=1.0; vec3 c=vec3(0.0);
+    for(int i=0;i<${LOWQ ? 16 : 26};i++){ vec2 q=clamp(p,0.0,1.0); float m=exp(-length((q-uSunP)*vec2(uAsp,1.0))*7.0); // only light from near the sun
+      c+=texture2D(tSrc,q).rgb*w*m; w*=0.95; p+=dv; }
+    gl_FragColor=vec4(c*0.045,1.0); }`,
+  { tSrc: { value: null }, uSunP: { value: new THREE.Vector2() }, uAsp: { value: 1 } });
 // 9-tap gaussian in 5 bilinear fetches
 const glowBlur = postMat(`
   uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
@@ -62,7 +71,7 @@ const veilEase = postMat(`
   void main(){ gl_FragColor = vec4(mix(texture2D(tPrev, vec2(0.5)).rgb, texture2D(tCur, vec2(0.5)).rgb, uK), 1.0); }`,
   { tPrev: { value: null }, tCur: { value: null }, uK: { value: 1 } });
 const grade = postMat(`
-  uniform sampler2D tSrc, tGlow, tVeil; uniform float uAsp, uTime, uBar, uGlow, uVeil, uNight; uniform vec2 uRes; varying vec2 vUv;
+  uniform sampler2D tSrc, tGlow, tVeil, tRays; uniform float uRayK, uAsp, uTime, uBar, uGlow, uVeil, uNight; uniform vec2 uRes; varying vec2 vUv;
   vec3 toSRGB(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
   float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
   void main(){
@@ -71,6 +80,7 @@ const grade = postMat(`
     vec3 c = vec3(texture2D(tSrc, vUv - ca).r, texture2D(tSrc, vUv).g, texture2D(tSrc, vUv + ca).b);
     c = any(isnan(c)) ? vec3(0.0) : any(isinf(c)) ? vec3(1.0) : c; // a stray NaN/inf pixel stays one pixel, as on screen
     c += texture2D(tGlow, vUv).rgb * uGlow + max(texture2D(tVeil, vec2(0.5)).rgb - 0.03, 0.0) * uVeil; // glow + eased veiling glare
+    if (uRayK > 0.0) c += texture2D(tRays, vUv).rgb * uRayK;
     c = toSRGB(c);
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, c * c * (3.0 - 2.0 * c), 0.42 * smoothstep(0.04, 0.3, l) * (1.0 - 0.6 * uNight)); // filmic contrast, sparing the darks
@@ -85,7 +95,7 @@ const grade = postMat(`
     float y = abs(vUv.y - 0.5) * 2.0;                    // letterbox
     c *= 1.0 - smoothstep(1.0 - uBar - 1.5 / uRes.y, 1.0 - uBar, y);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0); }`,
-  { tSrc: { value: null }, tGlow: { value: null }, tVeil: { value: null }, uVeil: { value: 3.2 }, uAsp: { value: 1 }, uTime: { value: 0 }, uBar: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 }, uRes: { value: new THREE.Vector2() } });
+  { tSrc: { value: null }, tGlow: { value: null }, tVeil: { value: null }, tRays: { value: null }, uRayK: { value: 0 }, uVeil: { value: 3.2 }, uAsp: { value: 1 }, uTime: { value: 0 }, uBar: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 }, uRes: { value: new THREE.Vector2() } });
 
 function lookTargets() {
   const v = renderer.getDrawingBufferSize(new THREE.Vector2()), w = Math.max(1, v.x), h = Math.max(1, v.y);
@@ -94,14 +104,16 @@ function lookTargets() {
     look.rt.texture.colorSpace = THREE.LinearSRGBColorSpace; look.rt.isXRRenderTarget = true; // three then tone-maps into it and writes this (linear) colour space
     const o = { type: THREE.HalfFloatType, depthBuffer: false };
     look.ga = new THREE.WebGLRenderTarget(1, 1, o); look.gb = new THREE.WebGLRenderTarget(1, 1, o);
-    look.va = new THREE.WebGLRenderTarget(1, 1, o); look.vb = [new THREE.WebGLRenderTarget(1, 1, o), new THREE.WebGLRenderTarget(1, 1, o)]; look.vi = 0; look.v0 = true;
+    look.va = new THREE.WebGLRenderTarget(1, 1, o); look.ra = new THREE.WebGLRenderTarget(1, 1, o); look.vb = [new THREE.WebGLRenderTarget(1, 1, o), new THREE.WebGLRenderTarget(1, 1, o)]; look.vi = 0; look.v0 = true;
   }
   if (look.rt.width !== w || look.rt.height !== h) look.rt.setSize(w, h);
   const gw = Math.max(1, Math.round(w / 4)), gh = Math.max(1, Math.round(h / 4));
-  if (look.ga.width !== gw || look.ga.height !== gh) { look.ga.setSize(gw, gh); look.gb.setSize(gw, gh); }
+  if (look.ga.width !== gw || look.ga.height !== gh) { look.ga.setSize(gw, gh); look.gb.setSize(gw, gh); look.ra.setSize(gw, gh); }
 }
 function pass(mat, target) { postQuad.material = mat; renderer.setRenderTarget(target); renderer.render(postScene, postCam); }
+const _dbs = new THREE.Vector2(), _sunP = new THREE.Vector3(), _camD = new THREE.Vector3();
 function present(dt) {
+  U.uPxH.value = renderer.getDrawingBufferSize(_dbs).y;
   if (look.mode === 'natural') { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
   lookTargets(); look.t += dt || 0.016;
   const W = look.rt.width, H = look.rt.height, asp = W / H;
@@ -109,6 +121,14 @@ function present(dt) {
   look.bar += (barT - look.bar) * Math.min(1, (dt || 1) * 2.5);
   renderer.setRenderTarget(look.rt); renderer.render(scene, camera);
   glowDown.uniforms.tSrc.value = look.rt.texture; glowDown.uniforms.uPx.value.set(1 / W, 1 / H); pass(glowDown, look.ga);
+  { // sun shafts, while the sun is up and on (or just off) the screen
+    const s = U.uSun.value, p = _sunP.copy(s).multiplyScalar(5000).add(camera.position).project(camera);
+    camera.getWorldDirection(_camD); const face = _camD.dot(s);
+    const off = Math.max(Math.abs(p.x), Math.abs(p.y)) - 1;
+    const k = face > 0 ? smooth(-0.02, 0.03, s.y) * (1 - smooth(0.0, 0.5, off)) * (1 - 0.6 * smooth(0.25, 0.75, s.y)) * U.uRays.value : 0;
+    grade.uniforms.uRayK.value = k;
+    if (k > 0) { sunRays.uniforms.tSrc.value = look.ga.texture; sunRays.uniforms.uSunP.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5); sunRays.uniforms.uAsp.value = asp; pass(sunRays, look.ra); grade.uniforms.tRays.value = look.ra.texture; }
+  }
   const gw = look.ga.width, gh = look.ga.height, n = LOWQ ? 1 : 2;
   for (let i = 0; i < n; i++) {
     glowBlur.uniforms.tSrc.value = look.ga.texture; glowBlur.uniforms.uDir.value.set((i + 1) / gw, 0); pass(glowBlur, look.gb);

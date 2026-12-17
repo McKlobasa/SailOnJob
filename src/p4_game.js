@@ -47,13 +47,20 @@ function updateSky(force) {
   sky.sun = s; sky.el = Math.asin(s[1]) * R2D;
   U.uSun.value.set(...s); U.uMoon.value.set(...m);
   const T = transJ(s), Tc = transJ(sunDirAt(hours + (s[1] < 0.2 ? 0.15 : 0), MAP.dec).map((v, i) => i === 1 ? v + 0.035 : v));
-  const vis = smooth(-0.012, 0.01, s[1]) * (1 - 0.8 * smooth(0.5, 1, weather.cloud));
+  const vis = smooth(-0.012, 0.01, s[1]) * (1 - 0.8 * smooth(0.5, 1, wxs.cloud)) * (1 - 0.5 * wxs.mist);
   U.uSunCol.value.set(T[0] * vis, T[1] * vis, T[2] * vis);
-  U.uCloudSun.value.set(...Tc.map(v => v * smooth(-0.07, 0.0, s[1]) * (1 - 0.6 * smooth(0.45, 1, weather.cloud))));
+  U.uCloudSun.value.set(...Tc.map(v => v * smooth(-0.07, 0.0, s[1]) * (1 - 0.6 * smooth(0.45, 1, wxs.cloud))));
+  // cirrus ride several km up: they catch the sun a while after it has set below the sea horizon
+  const Ti = transJ(sunDirAt(hours + (s[1] < 0.25 ? 0.3 : 0), MAP.dec).map((v, i) => i === 1 ? v + 0.05 : v));
+  U.uCirSun.value.set(...Ti.map(v => v * smooth(-0.11, -0.01, s[1]) * (1 - 0.7 * smooth(0.5, 1, wxs.cloud))));
+  { // the stars turn about the celestial pole (north, raised by the latitude)
+    const la = MAP.lat * D2R; _starM.makeRotationAxis(_starAx.set(0, Math.sin(la), -Math.cos(la)), -(hours - 12) * 15 * D2R); U.uStarRot.value.setFromMatrix4(_starM);
+  }
   const night = 1 - smooth(-0.16, -0.02, s[1]);
   U.uNight.value = night;
-  const mUp = smooth(-0.02, 0.06, m[1]);
-  U.uMoonCol.value.set(0.85 * mUp, 0.88 * mUp, 0.95 * mUp);
+  const mUp = smooth(-0.02, 0.06, m[1]), mLit = 0.5 - 0.5 * (s[0] * m[0] + s[1] * m[1] + s[2] * m[2]); // lit fraction of the moon
+  U.uMoonCol.value.set(0.85 * mUp, 0.88 * mUp, 0.95 * mUp).multiplyScalar(1 - 0.75 * smooth(0.6, 1, wxs.cloud));
+  sky.moonLit = mLit;
   const dirs = [[0, 1, 0], [1, 0.12, 0], [-1, 0.12, 0], [0, 0.12, 1], [0, 0.12, -1], [0.7, 0.5, 0.7], [-0.7, 0.5, -0.7]].map(d => { const l = Math.hypot(...d); return d.map(v => v / l); });
   const cs = dirs.map(d => atmJ(d, s));
   const avg = [0, 1, 2].map(c => cs.reduce((a, v) => a + v[c], 0) / cs.length + [0.001, 0.0016, 0.0034][c] * night);
@@ -71,6 +78,7 @@ function updateSky(force) {
   if (force || t - sky.lastCube > (LOWQ ? 900 : 400)) { sky.lastCube = t; cubeCam.update(renderer, skyScene); }
 }
 const glowMats = [navMat];
+const _starM = new THREE.Matrix4(), _starAx = new THREE.Vector3();
 
 // ---------- boats
 const BOAT_INFO = {
@@ -88,14 +96,47 @@ function selectBoatModel(id) {
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
 // ---------- weather settings
-function weatherDefaults() { Object.assign(weather, { mode: 'natural', kn: Math.round(MAP.wind.base + MAP.wind.amp * 0.5), from: Math.round(windMeanFrom / 5) * 5, vary: MAP.vary, cloud: MAP.defCloud, vis: Math.round(1 / MAP.fog / 1000) }); }
+function weatherDefaults() { Object.assign(weather, { mode: 'natural', kn: Math.round(MAP.wind.base + MAP.wind.amp * 0.5), from: Math.round(windMeanFrom / 5) * 5, vary: MAP.vary, cloud: MAP.defCloud, vis: Math.round(1 / MAP.fog / 1000), sky: 'fair', changing: true }); }
 const wxKey = () => 'openwater.weather.' + MAP_ID;
 function loadWeather() { try { const w = JSON.parse(localStorage.getItem(wxKey()) || 'null'); if (w) Object.assign(weather, w); } catch (e) { } }
 function saveWeather() { try { localStorage.setItem(wxKey(), JSON.stringify(weather)); } catch (e) { } }
+// sky moods: 'fair' uses the cloud and visibility sliders, the others are presets. With "changing" on the mood moves on
+// by itself (each lasts 1.5–4 game hours, with odds that suit the map, mist mostly in the morning) and the sky eases
+// from one to the next over a quarter of an hour; a mood picked by hand arrives in a few seconds.
+const MOODS = { overcast: { cloud: 0.94, vis: 9, rain: 0, mist: 0.12 }, mist: { cloud: 0.75, vis: 0.45, rain: 0, mist: 1 }, rain: { cloud: 1, vis: 2.5, rain: 0.7, mist: 0.3 } };
+const MOOD_ODDS = { adriatic: [0.62, 0.14, 0.1, 0.14], arctic: [0.45, 0.2, 0.25, 0.1], tropic: [0.7, 0.06, 0.04, 0.2], odyssey: [0.6, 0.15, 0.15, 0.1] };
+const MOOD_IDS = ['fair', 'overcast', 'mist', 'rain'];
+const wxs = { cloud: 0.35, vis: 19, rain: 0, mist: 0, cirrus: 0.5, fast: 0 }; // what the sky shows now
+let moodUntil = 0;
+function moodTarget() { return MOODS[weather.sky] || { cloud: weather.cloud, vis: weather.vis, rain: 0, mist: 0 }; }
+function moodLen() { return (1.5 + Math.random() * 2.5) * 3600 / daySpeed * (weather.sky === 'rain' && MAP_ID === 'tropic' ? 0.4 : 1); }
+function pickMood() {
+  const o = MOOD_ODDS[MAP_ID] || MOOD_ODDS.adriatic, h = ((hours % 24) + 24) % 24;
+  let r = Math.random(), i = 0; while (i < 3 && r > o[i]) r -= o[i++];
+  let m = MOOD_IDS[i]; if (m === 'mist' && (h < 3 || h > 11)) m = 'fair'; // sea mist burns off by late morning
+  if (m === weather.sky && m !== 'fair') m = 'fair';
+  weather.sky = m; moodUntil = simT + moodLen(); saveWeather();
+  if (typeof syncWeather === 'function' && !$('wx').hidden) syncWeather(true);
+}
+function snapWeather() { Object.assign(wxs, moodTarget()); moodUntil = simT + moodLen(); applyWeather(); }
+function updateMood(dtR, dtS) {
+  if (moodUntil - simT > 4 * 3600 / daySpeed) moodUntil = simT + moodLen(); // after a restart (simT back to 0)
+  if (weather.changing && simT > moodUntil) pickMood();
+  const T = moodTarget(), k = 1 - Math.exp(-(wxs.fast > 0 ? dtR / 1.2 : dtS / 150));
+  wxs.fast -= dtR;
+  for (const c of ['cloud', 'vis', 'rain', 'mist']) wxs[c] += (T[c] - wxs[c]) * k;
+  wxs.cirrus = Math.max(0, Math.min(1, MAP.cirrus + 0.45 * fbm(simT / 2400, 7.7, 31, 2)));
+  applyWeather();
+}
 function applyWeather() {
-  U.uCover.value = lerp(0.82, 0.06, weather.cloud);
-  U.uCloudK.value = 0.62 * (1 - smooth(0.6, 0.95, weather.cloud)); // patchy cloud shadows; under full overcast the light is already flat
-  U.uFogD.value = 1 / (weather.vis * 1000);
+  U.uCover.value = lerp(0.82, 0.06, wxs.cloud);
+  U.uCloudK.value = 0.62 * (1 - smooth(0.6, 0.95, wxs.cloud)); // patchy cloud shadows; under full overcast the light is already flat
+  U.uFogD.value = 1 / (wxs.vis * 1000);
+  U.uMist.value = Math.max(wxs.mist * 0.85, wxs.rain * 0.7);
+  U.uHazeH.value = lerp(HAZE_H, 38, wxs.mist); // sea mist hugs the water: masts and hilltops rise out of it
+  U.uRain.value = wxs.rain;
+  U.uCirrus.value = wxs.cirrus * (1 - smooth(0.55, 0.9, wxs.cloud));
+  U.uRays.value = 1 - wxs.mist;
 }
 // ---------- world build / teardown
 let ripTex = null, atlasTex = null;
@@ -112,7 +153,8 @@ function build(id) {
   rng = mulberry(seed + MAP_ID.length * 97);
   windMeanFrom = lerp(MAP.windFrom[0], MAP.windFrom[1], rng());
   MAP.defCloud = (0.82 - lerp(MAP.cover[0], MAP.cover[1], rng())) / 0.74;
-  weatherDefaults(); loadWeather(); applyWeather();
+  MAP.cirrus = lerp(0.25, 0.8, rng());
+  weatherDefaults(); loadWeather(); snapWeather();
   setupWaves(rng, weather.mode === 'custom' ? weather.from : windMeanFrom);
   buildIslandData();
   ripTex = makeRippleTex(rng);
@@ -256,7 +298,7 @@ function rebase() {
   const lx = B.x - O.x, lz = B.z - O.z;
   if (Math.abs(lx) < 1500 && Math.abs(lz) < 1500) return;
   const nx = Math.round(B.x / 500) * 500, nz = Math.round(B.z / 500) * 500, dx = nx - O.x, dz = nz - O.z;
-  O.x = nx; O.z = nz; shiftWake(dx, dz); camera.position.x -= dx; camera.position.z -= dz;
+  O.x = nx; O.z = nz; shiftWake(dx, dz); camera.position.x -= dx; camera.position.z -= dz; RAIN.u.uOff.value.x -= dx; RAIN.u.uOff.value.z -= dz;
 }
 const fract = v => v - Math.floor(v);
 function updateVisuals(dtR) {
@@ -281,7 +323,13 @@ function updateVisuals(dtR) {
   ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
   ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
   U.uWindV.value.set(wdx, wdz, wind.base * gustAt(camera.position.x, camera.position.z), 0);
-  const cl = U.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
+  { // the cloud deck drifts with the wind, the cirrus far above slowly their own way (integrated, so a wind shift doesn't jump them)
+    const dS = Math.max(0, simT - (sky.cloudT ?? simT)); sky.cloudT = simT;
+    U.uCloudOff.value.x -= wdx * dS * 0.006; U.uCloudOff.value.y -= wdz * dS * 0.006;
+    U.uCloudOff2.value.x += dS * 0.0011; U.uCloudOff2.value.y += dS * 0.0004;
+    updateMood(dtR, dS);
+  }
+  updateRain(Math.min(0.1, dtR * (running ? voyage : 1)), wdx * wind.base, wdz * wind.base);
   // boat pose on the waves
   const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
   const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);

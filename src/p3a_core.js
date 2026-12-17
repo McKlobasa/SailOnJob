@@ -103,6 +103,7 @@ const M = {
   dark: std({ color: 0x15181b, roughness: 0.55 }),
   glass: std({ color: 0x0a0f13, roughness: 0.06, metalness: 0.5 }),
   wire: std({ color: 0x9ea6ad, roughness: 0.35, metalness: 0.85 }),
+  stay: std({ color: 0x9ea6ad, roughness: 0.35, metalness: 0.85, alphaToCoverage: true }), // rigging wire, anti-aliased (wireAA)
   rope: std({ color: 0xe8e3d6, roughness: 0.9 }),
   ropeR: std({ color: 0xb4412f, roughness: 0.9 }), ropeB: std({ color: 0x2c5b8c, roughness: 0.9 }),
   anti: std({ color: new THREE.Color().setRGB(0.09, 0.025, 0.028), roughness: 0.85 }),
@@ -119,6 +120,20 @@ const M = {
   rubber: std({ color: 0x5a5f63, roughness: 0.8 }),
   ttR: std({ color: 0xd8322a, roughness: 0.8, side: THREE.DoubleSide }), ttG: std({ color: 0x2aa84a, roughness: 0.8, side: THREE.DoubleSide }),
 };
+// thin rigging wire: thinner than a pixel, MSAA breaks a stay into dashes. Keep each wire (a unit CYL rod) at least ~0.6 px
+// wide and fade it by how much it was widened (alpha to coverage, so no sorting), the way distant power lines are drawn
+function wireAA(m) {
+  m.onBeforeCompile = s => {
+    s.uniforms.uPxH = U.uPxH;
+    s.vertexShader = 'uniform float uPxH; varying float vWA;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      { float rW=length(modelMatrix[0].xyz); vec4 mc=modelViewMatrix*vec4(0.0,position.y,0.0,1.0);
+        float px=max(-mc.z,0.01)*2.0/(projectionMatrix[1][1]*uPxH), rN=max(rW,px*0.7); vWA=sqrt(rW/rN); transformed.xz*=rN/rW; }`);
+    s.fragmentShader = 'varying float vWA;\n' + s.fragmentShader.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n gl_FragColor.a=vWA;');
+  };
+  m.customProgramCacheKey = () => 'wireAA';
+  return m;
+}
+wireAA(M.stay);
 const sharedMats = new Set(Object.values(M));
 const teakCache = {};
 function teakMat(ru, rv) {
@@ -132,7 +147,7 @@ const teakBox = (w, h, d, x, y, z, p = yacht) => box(w, h, d, teakMat(Math.max(w
 const CYL = new THREE.CylinderGeometry(1, 1, 1, 8, 1, false), UPV = new THREE.Vector3(0, 1, 0), _rv = new THREE.Vector3();
 function setRod(m, a, b, r) { _rv.subVectors(b, a); const L = _rv.length() || 1e-4; m.position.copy(a).addScaledVector(_rv, 0.5); m.quaternion.setFromUnitVectors(UPV, _rv.divideScalar(L)); m.scale.set(r, L, r); }
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
-function rod(a, b, r, m, parent = yacht, cast = false) { const o = new THREE.Mesh(CYL, m); o.castShadow = cast; setRod(o, V(...a), V(...b), r); parent.add(o); return o; }
+function rod(a, b, r, m, parent = yacht, cast = false) { const o = new THREE.Mesh(CYL, m === M.wire ? M.stay : m); o.castShadow = cast; setRod(o, V(...a), V(...b), r); parent.add(o); return o; }
 function tube(pts, r, m, parent = yacht, cast = false) {
   const c = new THREE.CatmullRomCurve3(pts.map(p => V(...p)), false, 'centripetal');
   return mesh(new THREE.TubeGeometry(c, Math.max(8, pts.length * 10), r, 6, false), m, parent, cast);
@@ -483,7 +498,7 @@ function buildRig(R) {
   const windex = new THREE.Group(); windex.position.set(0, R.top + 0.12 * S, R.mastZ - 0.05 * S); windex.scale.setScalar(S); yacht.add(windex);
   rod([0, 0, 0], [0, 0.3, 0], 0.005, M.dark, windex);
   box(0.008, 0.008, 0.42, M.dark, 0, 0.32, 0.04, windex, false); box(0.004, 0.09, 0.12, M.ropeR, 0, 0.33, 0.21, windex, false);
-  const runners = R.runners ? [new THREE.Mesh(CYL, M.wire), new THREE.Mesh(CYL, M.wire)] : null; if (runners) runners.forEach(m => yacht.add(m));
+  const runners = R.runners ? [new THREE.Mesh(CYL, M.stay), new THREE.Mesh(CYL, M.stay)] : null; if (runners) runners.forEach(m => yacht.add(m));
   // boom
   const mainPivot = new THREE.Group(); mainPivot.position.set(0, 0, R.mastZ); yacht.add(mainPivot);
   const bg = new THREE.CylinderGeometry(R.boomR, R.boomR, R.boomLen, 14); bg.scale(0.7, 1, 1); bg.rotateX(Math.PI / 2);

@@ -123,7 +123,7 @@ BUILDERS.cat = () => {
     for (const s of [1, -1]) { const tip = [s * sp.half, sp.y, MAST_Z + sp.sweep]; rod([0, HOUND + 0.9, MAST_Z + 0.02], tip, 0.0035, M.wire); rod(tip, [0, base + 0.9, MAST_Z + 0.02], 0.0035, M.wire); }
   }
   // trapeze wires with handles (one each side) and shock cord to the hull
-  const trap = [0, 1].map(() => ({ w: new THREE.Mesh(CYL, M.wire), h: new THREE.Mesh(CYL, M.dark), c: new THREE.Mesh(CYL, M.ropeB) }));
+  const trap = [0, 1].map(() => ({ w: new THREE.Mesh(CYL, M.stay), h: new THREE.Mesh(CYL, M.dark), c: new THREE.Mesh(CYL, M.ropeB) }));
   trap.forEach(T => { yacht.add(T.w); yacht.add(T.h); yacht.add(T.c); });
   // mast-mounted tactical compass, facing aft
   const scr = screenMesh(0.15, 0.1, 192, 128, rig.mast); scr.m.position.set(0, 1.6 - (9.35 + base) / 2, 0.1);

@@ -182,13 +182,14 @@ function findLand() { // nearest coast point within ~3 km, sampled
   return best;
 }
 function updateBirds(dt, t) {
-  const L = LIFE[MAP_ID], night = U.uNight.value > 0.6;
+  const L = LIFE[MAP_ID], night = U.uNight.value > 0.6 || U.uRain.value > 0.45; // birds shelter at night and in rain
   life.landT -= dt; if (life.landT <= 0) { life.landT = 3; life.landPt = findLand(); }
   const bvx = Math.sin(B.heading * D2R) * B.u, bvz = -Math.cos(B.heading * D2R) * B.u;
   const count = m => life.birds.filter(b => b.mode === m).length;
   if (!night) {
-    if (count('follow') < (MAP_ID === 'tropic' ? 2 : 3) && Math.random() < dt * 0.05) { const a = Math.random() * 6.283; newBird(pick(L.follow), 'follow', B.x + Math.cos(a) * 250, 25, B.z + Math.sin(a) * 250); }
-    const lp = life.landPt, want = lp ? Math.round(18 * (1 - lp.d / 3200)) : 0;
+    const lp = life.landPt, nearL = lp ? 1 - smooth(800, 3000, lp.d) : 0; // gulls find a boat sooner, and more of them, near land
+    if (count('follow') < (MAP_ID === 'tropic' ? 2 : 3) + Math.round(nearL * 2) && Math.random() < dt * (0.05 + 0.15 * nearL)) { const a = Math.random() * 6.283; newBird(pick(L.follow), 'follow', B.x + Math.cos(a) * 250, 25, B.z + Math.sin(a) * 250); }
+    const want = lp ? Math.round(18 * (1 - lp.d / 3200)) : 0;
     if (lp && count('colony') < want && Math.random() < dt * 0.8) { const sp = pick(L.colony), hi = sp === 'frigate'; newBird(sp, 'colony', lp.x + rr(-150, 150), hi ? rr(50, 110) : rr(10, 45), lp.z + rr(-150, 150), { cx: lp.x + rr(-200, 200), cz: lp.z + rr(-200, 200), cy: hi ? rr(50, 120) : rr(8, 40), r: hi ? rr(60, 140) : rr(20, 70) }); }
     if (L.soar.length && count('soar') < 2 && Math.random() < dt * 0.01) newBird(pick(L.soar), 'soar', B.x + rr(-300, 300), 90, B.z + rr(-300, 300), { cx: B.x + rr(-200, 200), cz: B.z + rr(-200, 200), cy: rr(70, 140), r: rr(60, 150) });
     life.timers.flock -= dt;
@@ -211,9 +212,14 @@ function updateBirds(dt, t) {
     let tx = b.vx, ty = 0, tz = b.vz, k = 1.2;
     if (b.mode === 'follow') {
       b.off += dt * 0.07; const a = B.heading * D2R + Math.PI + Math.sin(b.off) * 1.3, d = BT.halfLen * 4 + 9 + 14 * Math.sin(b.off * 1.7 + b.ph);
-      const gx = B.x + Math.sin(a) * d, gz = B.z - Math.cos(a) * d, gy = BT.mastH * 0.6 + 5 + 8 * Math.sin(b.off * 2.3 + b.ph);
+      let gx = B.x + Math.sin(a) * d, gz = B.z - Math.cos(a) * d, gy = BT.mastH * 0.6 + 5 + 8 * Math.sin(b.off * 2.3 + b.ph);
+      // now and then a gull hangs on the wind just astern and above the masthead, wings still, keeping pace with the boat
+      b.hangT = (b.hangT ?? rr(10, 40)) - dt; if (b.hangT < -rr(6, 14)) b.hangT = rr(20, 60);
+      const hang = b.hangT < 0 && b.sp !== 'booby';
+      if (hang) { const ha = B.heading * D2R + Math.PI + 0.35 * Math.sin(b.ph * 3); gx = B.x + Math.sin(ha) * (BT.halfLen + 6); gz = B.z - Math.cos(ha) * (BT.halfLen + 6); gy = BT.mastH + 3 + 1.5 * Math.sin(b.t * 0.7); }
       tx = (gx - b.x) * 0.35 + bvx; tz = (gz - b.z) * 0.35 + bvz; ty = (gy - b.y) * 0.5;
-      const sp = Math.hypot(tx, tz), mx = b.spd * 1.4; if (sp > mx) { tx *= mx / sp; tz *= mx / sp; } if (sp < 5) { const f = 5 / (sp + 0.01); tx *= f; tz *= f; }
+      const sp = Math.hypot(tx, tz), mx = b.spd * 1.4, mn = hang ? 0 : 5; if (sp > mx) { tx *= mx / sp; tz *= mx / sp; } if (sp < mn) { const f = mn / (sp + 0.01); tx *= f; tz *= f; }
+      b.hang = hang;
       if ((b.sp === 'booby' || b.sp === 'tern' || b.sp === 'gull') && Math.random() < dt * 0.012) { b.mode = 'dive'; b.tx = b.x + tx * 2; b.tz = b.z + tz * 2; }
       if (night) b.mode = 'pass', b.dx = Math.sin(b.yaw), b.dz = -Math.cos(b.yaw), b.by = 30;
     } else if (b.mode === 'colony' || b.mode === 'soar') {
@@ -244,12 +250,13 @@ function updateBirds(dt, t) {
     if (b.mode !== 'sit') { b.vy += (ty - b.vy) * Math.min(1, dt * 2); b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; } else { b.x += b.vx * dt; b.z += b.vz * dt; }
     if (b.mode !== 'sit') b.y = Math.max(b.y, waveH(b.x - O.x, b.z - O.z) + 0.4);
     if (b.mode === 'colony' || b.mode === 'soar' || b.mode === 'follow') b.y = Math.max(b.y, depthAt(b.x, b.z, true) + 6);
-    const hs = Math.hypot(b.vx, b.vz), ny = hs > 0.5 ? Math.atan2(b.vx, -b.vz) : b.yaw;
+    const hs = Math.hypot(b.vx, b.vz), ny = b.hang && b.mode === 'follow' ? b.yaw + angDiff(b.yaw * R2D, wind.from) * D2R * Math.min(1, dt * 1.5) : hs > 0.5 ? Math.atan2(b.vx, -b.vz) : b.yaw; // hanging gulls face into the wind
     const yr = angDiff(b.yaw * R2D, ny * R2D) * D2R / Math.max(dt, 1e-3);
     b.yaw = ny; b.roll += (Math.max(-1, Math.min(1, Math.atan(yr * hs / 9.8))) - b.roll) * Math.min(1, dt * 3);
     if (b.mode === 'sit') b.roll = Math.sin(b.t * 1.3 + b.ph) * 0.1;
     // flap / glide
     b.ft -= dt; if (b.ft < 0) { b.flap = Math.random() > S.glide; b.ft = b.flap ? rr(1, 3) : rr(1.5, 5); }
+    if (b.hang && b.mode === 'follow') b.flap = false;
     const climbing = b.vy > 1.2 || b.mode === 'takeoff', flap = (b.flap || climbing || S.glide === 0) && b.mode !== 'dive' && b.mode !== 'sit';
     b.ph += dt * S.rate * 6.283 * (b.mode === 'takeoff' ? 1.4 : 1);
     b.f0 = flap ? S.amp * Math.sin(b.ph) : S.dih; b.f1 = flap ? S.amp * 0.6 * Math.sin(b.ph - 0.8) : (S.sweep > 0.15 ? -0.15 : 0);

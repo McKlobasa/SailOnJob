@@ -103,6 +103,8 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 .seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3.two{grid-template-columns:1fr 1fr;margin-top:14px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
+.seg4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}.seg4 button{border-radius:10px;padding-left:2px;padding-right:2px}
+#wxChg{width:100%;margin-top:6px;font-size:13px}
 #wxNote,#lookNote,#optNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
 #wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
 #wx .scale,#look .scale{margin:-4px 0 0}
@@ -172,6 +174,9 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <label for="wDir">Wind from <span id="lDir"></span></label><input type="range" id="wDir" min="0" max="355" step="5">
     <label for="wVar">How fast it changes <span id="lVar"></span></label><input type="range" id="wVar" min="0" max="100" step="1">
     <div class="scale"><span>stays the same</span><span>changes fast</span></div>
+    <label>Sky <span id="lSky"></span></label>
+    <div class="seg4" id="wxSky"><button data-sky="fair">Fair</button><button data-sky="overcast">Overcast</button><button data-sky="mist">Mist</button><button data-sky="rain">Rain</button></div>
+    <button id="wxChg">Changing weather</button>
     <label for="wCl">Clouds <span id="lCl"></span></label><input type="range" id="wCl" min="0" max="100" step="1">
     <label for="wVis">Visibility <span id="lVis"></span></label><input type="range" id="wVis" min="2" max="60" step="1">
     <button id="wxReset">Back to this map's natural weather</button>

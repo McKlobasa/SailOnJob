@@ -69,6 +69,10 @@ const U = { // shared uniforms
   uFogD: { value: 1 / 19000 }, uCam: { value: new THREE.Vector3() }, uSunE: { value: 5 },
   uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 }, uCloudK: { value: 0.6 }, uCloudB: { value: 1 },
   uWindV: { value: new THREE.Vector4(0, 1, 4, 0) }, // xy: where the wind blows to, z: speed m/s (trees sway, wet shore run-up)
+  // weather moods and the high sky: cirrus layer (own drift, lit by uCirSun, which stays coloured longest at dusk),
+  // haze height (low for sea mist), mist/rain greying, rain amount, crepuscular rays, star field rotation
+  uCloudOff2: { value: new THREE.Vector2(17, 5) }, uCirrus: { value: 0.5 }, uCirSun: { value: new THREE.Vector3() },
+  uHazeH: { value: 420 }, uMist: { value: 0 }, uRain: { value: 0 }, uRays: { value: 1 }, uStarRot: { value: new THREE.Matrix3() }, uPxH: { value: 800 },
 };
 // cloud layer: one fbm field seen from the camera on the dome, reflected by the sea (sky cube) and casting soft
 // shadows (CLOUD_H up, along the sun). Haze: sky-coloured aerial perspective, thinner with height, with a warm glow toward the sun.
@@ -85,13 +89,17 @@ float cloudShade(vec3 wp){
   vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff; float t=0.0,a=0.5;
   for(int i=0;i<3;i++){ t+=a*cln(uv); uv=mat2(1.6,1.2,-1.2,1.6)*uv; a*=0.5; }
   return 1.0-smoothstep(uCover-0.03,uCover+0.17,(t+0.047)/0.97)*uCloudK*smoothstep(-0.02,0.1,uSun.y); }`;
-const HAZE_GLSL = `
+// uHazeH: how fast the haze thins with height (${HAZE_H} m; sea mist lies much lower, so masts and hilltops rise out of it);
+// uMist: mist and rain turn the haze a soft grey-white and spread the glow around the sun
+const HAZE_GLSL = `uniform float uHazeH, uMist;
 float hazeAmt(float fd, float yc, float yp){ // aerial perspective; the air thins with height, so hilltops stand clearer
-  float k=1.0/${HAZE_H}.0, dy=(yp-yc)*k, e0=exp(-max(yc,0.0)*k);
+  float k=1.0/uHazeH, dy=(yp-yc)*k, e0=exp(-max(yc,0.0)*k);
   float fall=abs(dy)>1e-3 ? (e0-exp(-max(yp,0.0)*k))/dy : e0;
   return 1.0-exp(-fd*uFogD*fall); }
 vec3 hazeCol(vec3 fdir){ vec3 fc=textureCube(uSky,normalize(vec3(fdir.x,max(fdir.y,0.0)*0.6+0.015,fdir.z))).rgb;
-  return fc+uSunCol*uSunE*${HAZE_SUN}*pow(max(dot(fdir,uSun),0.0),8.0); }`;
+  fc=mix(fc,vec3(dot(fc,vec3(0.3,0.45,0.25)))*vec3(0.96,1.0,1.04)*1.12,uMist*0.65);
+  float sd=max(dot(fdir,uSun),0.0);
+  return fc+uSunCol*uSunE*${HAZE_SUN}*(pow(sd,8.0)+uMist*1.5*pow(sd,3.0)); }`;
 // JS twin of cloudShade() at one point (the boat: it dims the sun light, which only the boat uses unpatched)
 const clFr = v => v - Math.floor(v);
 function clH(x, y) { x = clFr(x * 123.34); y = clFr(y * 456.21); const d = x * (x + 45.32) + y * (y + 45.32); return clFr((x + d) * (y + d)); }
@@ -114,52 +122,92 @@ float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
 float fbm2(vec2 p){ float t=0.0,a=0.5; for(int i=0;i<5;i++){ t+=a*n2(p); p=mat2(1.6,1.2,-1.2,1.6)*p; a*=0.5; } return t/0.97; }`;
 const SKYCLOUD_GLSL = `
-uniform vec3 uCloudSun,uZen,uMoonCol;
+uniform vec3 uCloudSun,uZen,uMoonCol,uCirSun; uniform vec2 uCloudOff2; uniform float uCirrus;
+float fbm3(vec2 p){ float t=0.0,a=0.5; for(int i=0;i<3;i++){ t+=a*n2(p); p=mat2(1.6,1.2,-1.2,1.6)*p; a*=0.5; } return t/0.875; }
+// two layers: high cirrus streaks (slow, their own direction, lit by uCirSun, so they still glow pink after sunset) and
+// the low cumulus deck (thick cores darker underneath, silver edges toward the sun, warm undersides at a low sun)
 vec3 skyClouds(vec3 d, vec3 col, float sd, float y0, float y1){ // y0..y1: fade toward the horizon
+  float hz=smoothstep(y0,y1,d.y), sp=max(sd,0.0);
+  if(uCirrus>0.01){
+    vec2 cu=d.xz/(d.y+0.04)*0.3+uCloudOff2; vec2 su=vec2(cu.x*0.6+cu.y*0.8,cu.y*0.6-cu.x*0.8);
+    float ci=smoothstep(0.52,0.85,fbm3(su*vec2(0.9,5.0)))*smoothstep(0.62-0.3*uCirrus,0.9-0.2*uCirrus,fbm3(cu*0.7+3.1))*uCirrus*hz;
+    vec3 cl=uCirSun*(1.1+3.0*pow(sp,6.0))+uZen*(1.5-0.8*uNight)+uMoonCol*0.004;
+    col=mix(col,mix(cl,col,exp(-d.y*7.0)*0.5),ci*0.6); }
   vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff;
   float n=fbm2(uv);
   float dens=smoothstep(uCover,uCover+0.22,n);
   float wisp=smoothstep(0.6,0.88,fbm2(uv*vec2(0.5,2.3)+7.0))*0.55;
-  dens=max(dens,wisp)*smoothstep(y0,y1,d.y);
+  dens=max(dens,wisp)*hz;
   if(dens<=0.0) return col;
   vec2 tl=normalize(uSun.xz+vec2(1e-4))*0.07;
   float sh=clamp(1.0-(fbm2(uv+tl)-n)*4.0,0.25,1.3);
-  float ph=pow(max(sd,0.0),6.0);
-  vec3 lit=uCloudSun*(0.9*sh+1.4*ph)*1.5+uZen*1.6+uMoonCol*0.012*sh;
+  float ph=pow(sp,6.0), thick=smoothstep(uCover+0.12,uCover+0.45,n);
+  float low=1.0-smoothstep(0.0,0.3,uSun.y);
+  vec3 lit=uCloudSun*((0.9*sh+1.4*ph)*1.5*mix(1.0,0.55,thick)+(1.0-dens)*ph*2.5+low*pow(sp,2.0)*0.9*(1.0-0.5*thick))
+    +uZen*(1.6-0.9*uNight)*mix(1.0,0.7,thick)+uMoonCol*(0.004*sh+0.03*pow(max(dot(d,uMoon),0.0),12.0)*(1.0-dens));
   lit=mix(lit,col,exp(-d.y*9.0)*0.55);
   return mix(col,lit,dens*0.93); }`;
+// how much cloud lies along a direction (rays and sun occlusion; cheap: 3 octaves)
+const CLOUDDENS_GLSL = `float cloudD(vec3 q){ q.y=max(q.y,0.02); return smoothstep(uCover,uCover+0.22,fbm3(q.xz/(q.y+0.07)*0.75+uCloudOff)); }`;
 skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, uniforms: U,
   vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform vec3 uSun; uniform float uNight; varying vec3 vD; ${ATM_GLSL} ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
+  fragmentShader: `uniform vec3 uSun,uMoon; uniform float uNight,uMist; varying vec3 vD; ${ATM_GLSL} ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
   void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
     vec3 c=atmosphere(d,normalize(uSun));
     c*=mix(1.0,0.16,smoothstep(0.0,-0.2,d0.y));
     c+=vec3(0.0010,0.0016,0.0034)*uNight*(1.3-0.6*d.y);
-    if(d0.y>0.03) c=skyClouds(d0,c,dot(d0,uSun),0.03,0.1); // clouds in the cube, so the sea reflects them (kept off the horizon, which the haze uses)
+    c=mix(c,vec3(dot(c,vec3(0.3,0.45,0.25)))*vec3(0.96,1.0,1.04)*1.15,uMist*0.7*exp(-max(d0.y,0.0)*(4.0-3.0*uMist))); // mist and rain: a pale grey horizon (thick mist: most of the sky)
+    if(d0.y>0.03) c=skyClouds(d0,c,dot(d0,uSun),0.03,0.1);
+    c=mix(c,vec3(dot(c,vec3(0.3,0.45,0.25)))*1.12,uMist*0.6*smoothstep(0.5,1.0,uMist)); // clouds in the cube, so the sea reflects them (kept off the horizon, which the haze uses)
     gl_FragColor=vec4(c,1.0); }`,
 })));
 const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: U,
   vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uMoon; uniform float uNight,uTime,uSunE; varying vec3 vD;
-  ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
+  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uMoon; uniform float uNight,uTime,uSunE,uMist,uRays; uniform mat3 uStarRot; varying vec3 vD;
+  ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL} ${CLOUDDENS_GLSL}
   float h31(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+  float n3(vec3 p){ return (n2(p.xy)+n2(p.yz+3.7)+n2(p.zx+7.1))/3.0; }
+  // one star field cell grid: a few cells hold a star of random brightness and colour that twinkles (more near the horizon)
+  vec3 stars(vec3 s, float cells, float thr, float k, float up){
+    vec3 sp=s*cells, ce=floor(sp); float h=h31(ce); if(h<thr) return vec3(0.0);
+    vec3 c=ce+0.5+(vec3(h31(ce+1.3),h31(ce+2.7),h31(ce+5.1))-0.5)*0.5; float r=length(sp-c);
+    float tw=1.0-(0.25+0.45*(1.0-up))*(0.5+0.5*sin(uTime*(2.0+3.0*h31(ce+8.0))+h*90.0));
+    float b=pow((h-thr)/(1.0-thr),5.0)*smoothstep(0.32,0.0,r)*tw;
+    return mix(vec3(1.0,0.82,0.62),vec3(0.72,0.84,1.0),h31(ce+9.3))*b*k; }
   void main(){
     vec3 d=normalize(vD);
     vec3 col=textureCube(uSky,vec3(d.x,max(d.y,0.0),d.z)).rgb;
     float up=max(d.y,0.0);
-    if(uNight>0.01){ vec3 sp=d*260.0; vec3 ce=floor(sp); float h=h31(ce);
-      if(h>0.982){ vec3 c=ce+0.5+(vec3(h31(ce+1.3),h31(ce+2.7),h31(ce+5.1))-0.5)*0.5; float r=length(sp-c);
-        float b=pow((h-0.982)/0.018,6.0)*smoothstep(0.3,0.0,r)*(0.75+0.25*sin(uTime*2.0+h*90.0));
-        col+=vec3(0.9,0.95,1.0)*b*0.06*uNight*smoothstep(0.0,0.15,d.y); } }
-    float md=dot(d,uMoon);
-    if(md>0.99996) col+=uMoonCol*0.9*(0.85+0.15*n2(d.xz*4000.0));
-    col+=uMoonCol*0.0025*pow(max(md,0.0),300.0);
+    float mlit=0.5-0.5*dot(uMoon,uSun); // lit fraction of the moon's face
+    if(uNight>0.01){ // stars and the Milky Way turn with the sky; the moon and haze near the horizon wash out the faint ones
+      vec3 s=uStarRot*d; float vis=uNight*smoothstep(0.0,0.18,d.y)*(1.0-0.5*smoothstep(-0.05,0.3,uMoon.y)*mlit)*(1.0-uMist);
+      vec3 mwN=normalize(vec3(0.42,0.32,-0.85)); float bd=dot(s,mwN), band=exp(-bd*bd*22.0);
+      float cl=n3(s*7.0)*0.6+n3(s*17.0)*0.4, lane=smoothstep(0.42,0.62,n3(s*5.0+2.0))*exp(-bd*bd*160.0);
+      vec3 mw=vec3(0.62,0.66,0.8)*band*smoothstep(0.25,0.85,cl)*(1.0-0.8*lane);
+      vec3 st=stars(s,260.0,0.981-0.012*band,0.13,up)+stars(s,520.0,0.991-0.005*band,0.05,up);
+      col+=(st+mw*0.0045)*vis; }
+    { // the moon: a lit sphere (its phase follows the sun), faint earthshine on the dark part, darker seas, and a soft halo
+      float md=dot(d,uMoon); vec3 mr=normalize(cross(uMoon,vec3(0.0,1.0,0.0))+vec3(1e-5)), mu=cross(mr,uMoon);
+      if(md>0.9995){ vec2 q=vec2(dot(d,mr),dot(d,mu))/0.0092; float rr=length(q);
+        if(rr<1.08){ vec3 nm=mr*q.x+mu*q.y-uMoon*sqrt(max(1.0-rr*rr,0.0));
+          float lam=smoothstep(-0.04,0.12,dot(nm,uSun)), sea=0.72+0.28*smoothstep(0.35,0.65,n2(q*2.3+4.0)*0.7+n2(q*6.0)*0.3);
+          float a=1.0-smoothstep(0.92,1.06,rr);
+          col+=uMoonCol*(0.9*lam*sea+0.004)*a; } }
+      col+=uMoonCol*mlit*(0.0025*pow(max(md,0.0),300.0)+0.0006*pow(max(md,0.0),24.0)*(1.0+3.0*uMist)); }
     float sd=dot(d,uSun);
     col+=uSunCol*(smoothstep(0.999985,0.999993,sd)*90.0+0.25*pow(max(sd,0.0),1600.0));
     col+=uSunCol*uSunE*${HAZE_SUN}*pow(max(sd,0.0),8.0)*exp(-max(d.y,0.0)*10.0); // the same warm haze around the sun as on far land
+    if(uRays>0.0&&sd>0.8&&uSun.y>-0.03){ // crepuscular rays: when the sun slips behind a broken cloud, shafts of light and
+      // shadow fan out from it across the clear sky and down below the cloud base (they drift with the clouds)
+      float sun0=cloudD(uSun), rk=smoothstep(0.1,0.55,sun0)*(1.0-0.6*smoothstep(0.9,1.0,sun0))*smoothstep(0.08,0.3,uCover)*(1.0-0.6*smoothstep(0.3,0.9,uSun.y));
+      if(rk>0.0){ vec3 rr=normalize(cross(uSun,vec3(0.0,1.0,0.0))), ru=cross(rr,uSun), v=d-uSun*sd;
+        float th=atan(dot(v,rr),-dot(v,ru)), dr=uCloudOff.x*0.4+uCloudOff.y*0.3;
+        float st=n2(vec2(th*7.0+dr,3.1))*0.6+n2(vec2(th*19.0-dr,7.7))*0.4;
+        col+=uSunCol*uSunE*0.08*uRays*rk*pow((sd-0.8)/0.2,1.6)*(smoothstep(0.3,0.75,st)-0.4); } }
     if(d.y>0.0) col=skyClouds(d,col,sd,0.0,0.07);
+    col=mix(col,vec3(dot(col,vec3(0.3,0.45,0.25)))*vec3(0.96,1.0,1.04)*1.12,uMist*0.85*exp(-up*(5.0-4.0*uMist))); // mist and rain veil the low sky (thick mist most of it)
     gl_FragColor=vec4(col,1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -170,7 +218,7 @@ skyDome.frustumCulled = false; skyDome.renderOrder = -10; scene.add(skyDome);
 // ---------- material patch: earth curvature + sky-colored aerial perspective
 function patch(mat, extra) {
   mat.onBeforeCompile = sh => {
-    for (const k of ['uSky', 'uFogD', 'uSun', 'uSunCol', 'uSunE', 'uCloudOff', 'uCover', 'uCloudK', 'uCloudB']) sh.uniforms[k] = U[k];
+    for (const k of ['uSky', 'uFogD', 'uSun', 'uSunCol', 'uSunE', 'uCloudOff', 'uCover', 'uCloudK', 'uCloudB', 'uHazeH', 'uMist']) sh.uniforms[k] = U[k];
     sh.vertexShader = 'varying vec3 vWP; varying float vCS; uniform vec3 uSun;\n' + CLOUD_GLSL + '\n' + sh.vertexShader.replace('#include <project_vertex>', `
       vec4 wPos=vec4(transformed,1.0);
       #ifdef USE_INSTANCING
@@ -293,7 +341,8 @@ function buildOcean(rippleTex, atlasTex) {
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
-    uniform sampler2D uFoam; uniform vec3 uFoamArea;
+    uniform sampler2D uFoam; uniform vec3 uFoamArea; uniform vec4 uWindV; uniform float uRain;
+    float rh(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
     ${FOAM_N_GLSL}
     varying vec3 vW; varying vec2 vP; varying float vCS;
     ${HAZE_GLSL}
@@ -316,7 +365,14 @@ function buildOcean(rippleTex, atlasTex) {
       float rip=uRip*g*g;
       vec4 t1=texture2D(uNorm,vP/6.5+uR1), t2=texture2D(uNorm,vP.yx/2.1+uR2), t3=texture2D(uNorm,vP/27.0+uR3);
       vec2 dn=(t1.xy-0.5)*0.9+(t2.xy-0.5)*0.6+(t3.xy-0.5)*0.5;
-      n.xz+=dn*rip; n=normalize(n);
+      n.xz+=dn*rip;
+      if(uRain>0.01&&dist<90.0&&fp<0.05){ // rain: little rings spreading from where the drops land
+        float rf=(1.0-smoothstep(0.02,0.05,fp))*(1.0-dist/90.0);
+        for(int l=0;l<2;l++){ float fl=float(l); vec2 rp=vW.xz*(2.3+fl*0.8)+fl*17.3, ci=floor(rp), cf=fract(rp)-0.5;
+          float h=rh(ci+fl*5.1); if(h>uRain*0.85+0.1) continue;
+          float ph=fract(uTime*(1.0+0.4*h)+h*13.0); vec2 dv=cf-(vec2(rh(ci+3.1),rh(ci+7.7))-0.5)*0.5; float r=length(dv);
+          float w=(r-ph*0.45)*42.0; n.xz+=dv/max(r,1e-3)*sin(clamp(w,-6.283,6.283))*(1.0-ph)*(1.0-ph)*0.45*rf; } }
+      n=normalize(n);
       // shallows from island depth atlas
       float depth=-60.0;
       for(int i=0;i<8;i++){ vec2 q=(vP-uIsl[i].xy)/uIsl[i].z; if(abs(q.x)<1.0&&abs(q.y)<1.0){
@@ -351,10 +407,33 @@ function buildOcean(rippleTex, atlasTex) {
           vec3 ng=normalize(n+vec3(g1.x+g2.x-1.0,0.0,g1.y+g2.y-1.0)*(0.7+0.5*rip));
           float gs=pow(max(dot(ng,H),0.0),700.0)*smoothstep(0.6,0.72,g1.z*0.5+g2.z*0.5);
           col+=uSunCol*uSunE*cs*F*gs*gn*${GLITTER}.0; } }
-      vec3 Hm=normalize(uMoon+V);
-      col+=uMoonCol*0.014*F*(shin+8.0)/25.13*pow(max(dot(n,Hm),0.0),shin);
+      if(uMoon.y>-0.02){ // moonlight: a broad, broken path of light on the water toward the moon, sparkling near the boat
+        vec3 Hm=normalize(uMoon+V); float shm=mix(900.0,60.0,clamp(dist/3000.0,0.0,1.0))/(1.0+rip*2.5), mh=max(dot(n,Hm),0.0);
+        col+=uMoonCol*0.02*F*(shm+8.0)/25.13*pow(mh,shm);
+        float gn=1.0-smoothstep(100.0,900.0,dist);
+        if(gn>0.0&&mh>0.9){ vec2 gq=vP*1.3; vec4 g1=texture2D(uNorm,gq+uR2*2.3), g2=texture2D(uNorm,gq.yx*1.37-uR1*3.1);
+          vec3 ng=normalize(n+vec3(g1.x+g2.x-1.0,0.0,g1.y+g2.y-1.0)*(0.7+0.5*rip));
+          col+=uMoonCol*F*pow(max(dot(ng,Hm),0.0),500.0)*smoothstep(0.6,0.72,g1.z*0.5+g2.z*0.5)*gn*1.6; } }
       float fz=t2.z*0.6+t1.z*0.4;
       float fz2=t3.z*0.55+t1.z*0.45; float foam=smoothstep(0.14,0.4,J)*smoothstep(5.5,10.0,uWind*g)*smoothstep(0.5,0.62,fz2)*smoothstep(0.35,0.6,fz)*0.75;
+      { // whitecaps: patches of breaking crest that flare white, spread and fade to lace, leaving a pale green sheen in the
+        // water below. The first few at about 7 knots, the sea flecked all over at 25; wind streaks in a near gale.
+        float ww=uWind*g, wk=smoothstep(3.6,12.5,ww);
+        if(wk>0.0){
+          vec2 wd=uWindV.xy, wp=vec2(-wd.y,wd.x); float cs=mix(8.0,18.0,wk), cov=mix(0.06,0.6,wk);
+          vec2 q=vec2(dot(vP,wd)-uTime*ww*0.12,dot(vP,wp))/vec2(cs,cs*1.5), ci=floor(q), cf=fract(q)-0.5;
+          float h=rh(ci), h2=rh(ci+11.3), ph=fract(uTime/(5.0+5.0*h2)+h);
+          float life=smoothstep(0.0,0.04,ph)*(1.0-smoothstep(0.3,1.0,ph));
+          vec2 e=(cf-(vec2(rh(ci+2.7),rh(ci+5.3))-0.5)*0.4)*vec2(1.7,1.0);
+          float rad=0.05+0.15*sqrt(ph)*(0.6+0.4*h), shape=1.0-smoothstep(rad*0.25,rad,length(e)+(fz-0.5)*rad*0.9);
+          float tex=fz*0.55+fz2*0.45, lace=smoothstep(0.22+0.45*ph,0.34+0.45*ph,tex+0.12*(1.0-ph));
+          float wc=step(h2,cov)*shape*life*lace*mix(1.0,smoothstep(-0.1,0.15,J),0.35*(1.0-ph));
+          float far=smoothstep(cs*0.06,cs*0.4,fp);
+          wc=mix(wc,cov*0.16,far);
+          col+=vec3(0.02,0.075,0.06)*light*step(h2,cov)*(1.0-smoothstep(rad*0.5,rad*1.3,length(e)))*smoothstep(0.1,0.5,ph)*(1.0-far)*wk;
+          vec4 tsk=texture2D(uNorm,vec2(dot(vP,wd)*0.015,dot(vP,wp)*0.4)+uR3);
+          float streak=smoothstep(0.8,0.92,tsk.z)*smoothstep(11.0,16.0,ww)*0.3*(1.0-far)*smoothstep(0.4,0.7,fz);
+          foam=max(foam,wc*0.9+streak*fz2); } }
       foam+=smoothstep(-1.6,-0.2,depth)*(1.0-smoothstep(0.0,0.6,depth))*smoothstep(0.35,0.75,fz+0.25*sin(uTime*0.8+vP.x*0.05+vP.y*0.04));
       { // surf: lines of foam that roll in over the shallows and fade as they reach the beach
         float sb=smoothstep(-4.5,-1.2,depth)*(1.0-smoothstep(-0.5,0.2,depth));
@@ -888,4 +967,43 @@ function glowPoints(list, mat) {
   list.forEach(o => { p.push(o.x, o.y, o.z); c.push(...o.c); a.push(o.size, o.mode, o.per, o.ph); });
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); g.setAttribute('aP', new THREE.Float32BufferAttribute(a, 4));
   const pts = new THREE.Points(g, mat); pts.frustumCulled = false; return pts;
+}
+
+// ---------- rain: streaks in a box that travels with the camera (each drop wraps round it), falling at ~6 m/s and
+// carried by the wind; lit by the sky. Only drawn while it rains; uRain thins them out.
+const RAIN = (() => {
+  const N = LOWQ ? 1400 : 3000, BOX = 34, p = new Float32Array(N * 2 * 4);
+  for (let i = 0; i < N; i++) { const x = Math.random(), y = Math.random(), z = Math.random(), r = Math.random(); for (let e = 0; e < 2; e++) p.set([x, y, z, e ? -r - 1 : r], (i * 2 + e) * 4); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(N * 6), 3)); g.setAttribute('aP', new THREE.Float32BufferAttribute(p, 4));
+  const u = { uOff: { value: new THREE.Vector3() }, uVel: { value: new THREE.Vector3(0, -6, 0) }, uBox: { value: BOX }, uRain: U.uRain, uAmb: U.uAmb, uZen: U.uZen, uSunCol: U.uSunCol, uSunE: U.uSunE };
+  const m = new THREE.ShaderMaterial({
+    uniforms: u, transparent: true, depthWrite: false,
+    vertexShader: `uniform vec3 uOff, uVel; uniform float uBox, uRain; attribute vec4 aP; varying float vA;
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      void main(){
+        float r=aP.w<0.0 ? -aP.w-1.0 : aP.w, tail=aP.w<0.0 ? 1.0 : 0.0;
+        vec3 p=mod(aP.xyz*uBox+uOff-cameraPosition,uBox)-uBox*0.5; // wrapped round the camera
+        float d=length(p); p+=cameraPosition-uVel*tail*0.045;   // the streak: where the drop was a moment ago
+        vA=(r<uRain ? 1.0 : 0.0)*smoothstep(0.6,2.0,d)*(1.0-smoothstep(uBox*0.3,uBox*0.5,d));
+        gl_Position=projectionMatrix*viewMatrix*vec4(p,1.0);
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: `uniform vec3 uAmb, uZen, uSunCol; uniform float uSunE; varying float vA;
+      #include <logdepthbuf_pars_fragment>
+      void main(){
+        #include <logdepthbuf_fragment>
+        if(vA<0.01) discard;
+        gl_FragColor=vec4((uAmb*1.6+uZen*1.2+uSunCol*uSunE*0.03)*3.2,vA*0.3);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.LineSegments(g, m); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = 5; scene.add(mesh);
+  return { mesh, u, N };
+})();
+function updateRain(dt, wx, wz) {
+  const on = U.uRain.value > 0.02; RAIN.mesh.visible = on; if (!on) return;
+  const v = RAIN.u.uVel.value.set(wx * 0.55, -6.2, wz * 0.55), o = RAIN.u.uOff.value, bx = RAIN.u.uBox.value, w = a => ((a % bx) + bx) % bx;
+  o.addScaledVector(v, dt); o.set(w(o.x), w(o.y), w(o.z));
 }
