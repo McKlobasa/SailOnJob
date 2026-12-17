@@ -231,6 +231,7 @@ function hullPt(H, t, s) { return H.chine ? (s < 0.5 ? H.bottom(t, s * 2) : H.to
 function toWorld(x, y, z) { _hv.set(x, y, z).applyMatrix4(_hm); _hw.x = _hv.x; _hw.y = _hv.y; _hw.z = _hv.z; return _hw; }
 // per frame: waterline foam, leeward deck wash, spray. dt is simulated seconds. A catamaran (BT.twin = hull offset)
 // runs the same per-hull work for both hulls; the windward hull of a cat flying a hull is simply clear of the water.
+const wetT = new Float32Array(4 * WASH_N).fill(-1);
 function updateBoatWater(b, simT, dt) {
   if (wake.cutFor !== BT) setHullCut();
   const H = BT.hull; if (!H) return;
@@ -265,6 +266,10 @@ function updateBoatWater(b, simT, dt) {
         }
       }
       if (wet && !ent[hh][side]) ent[hh][side] = { t, x: wx, z: wz };
+      { // wet hull: how high the sea reaches up this side here, plus bow splash on the windward side when she is driving
+        const sl = Math.max(0, spray.slam[hh] - 0.25) * Math.min(1, b.u / (1.5 * Math.sqrt(sc))), ww = side === (lee > 0 ? 0 : 1) ? 1 : 0.4;
+        wetT[strip * WASH_N + i] = wet ? fb + imm + 0.03 + (1 - smooth(0.05, 0.35, t)) * ww * (str * 0.25 + Math.min(1.5, sl) * 0.35) * Math.sqrt(sc) : -1;
+      }
       const leeSide = side === (lee > 0 ? 1 : 0) && hh === railHull;
       if (leeSide && imm > -0.03 && railT < 0) { railT = t; railImm = imm; railP = { x: sx, y: sy, z: szw, wy }; }
       const bowF = 1 - smooth(0.04, 0.4, t), lean = leeSide ? 1 : 0;
@@ -283,6 +288,16 @@ function updateBoatWater(b, simT, dt) {
     }
   }
   for (const g of [wake.colGeo, wake.deckGeo]) { g.attributes.position.needsUpdate = true; g.attributes.aF.needsUpdate = true; }
+  FIN.uBoatInv.value.copy(hullCut.inv);
+  if (dt > 0) { // the wet line follows the water up at once and dries back down a few centimetres a second
+    const nS = HX.length * 2;
+    for (let st = 0; st < nS; st++) for (let j = 0; j < 16; j++) {
+      const f = Math.max(0, Math.min(WASH_N - 1.001, (j / 15 - 0.03) / 0.95 * (WASH_N - 1))), i0 = Math.floor(f), a = wetT[st * WASH_N + i0], c = wetT[st * WASH_N + i0 + 1];
+      const tgt = Math.min(a, c) < -0.9 ? Math.max(a, c) : lerp(a, c, f - i0), k = st * 16 + j;
+      FIN.wetH[k] = Math.max(tgt, FIN.wetH[k] - dt * 0.05); FIN.wet[k * 4] = Math.max(0, Math.min(255, Math.round((FIN.wetH[k] + 0.5) / 3 * 255)));
+    }
+    FIN.uWetT.value.needsUpdate = true;
+  }
   // Kelvin arms start where the bow meets the water: on a catamaran from the outer side of each bow, or round the
   // one hull that is still in the water when she flies a hull
   const eL = ent[0][0], eR = tw ? ent[1][1] : ent[0][1];

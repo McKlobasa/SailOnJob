@@ -8,39 +8,81 @@ function canvasTex(w, h, draw) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
 }
+function dataTex(w, h, draw) { // linear (non-colour) canvas texture: bump and roughness maps
+  const t = canvasTex(w, h, draw); t.colorSpace = THREE.NoColorSpace; return t;
+}
+// teak planks: colour + a matching bump map from the same random draw (caulking seams recessed, the hard grain stands
+// proud of the worn soft wood, as on a scrubbed deck), with a little silvering where the teak has weathered
+const teakBump = document.createElement('canvas'); teakBump.width = teakBump.height = 256;
 const teakTex = canvasTex(256, 256, (g, w, h) => {
-  const r = mulberry(5);
+  const r = mulberry(5), b = teakBump.getContext('2d'); b.fillStyle = '#9a9a9a'; b.fillRect(0, 0, w, h);
   for (let i = 0; i < 8; i++) {
-    const x = i * 32; g.fillStyle = `hsl(${24 + r() * 7},${42 + r() * 12}%,${29 + r() * 8}%)`; g.fillRect(x, 0, 32, h);
-    for (let k = 0; k < 36; k++) { g.strokeStyle = `rgba(45,22,8,${0.07 + r() * 0.13})`; g.lineWidth = 1; const xx = x + 3 + r() * 29; g.beginPath(); g.moveTo(xx, 0); g.bezierCurveTo(xx + r() * 4 - 2, h / 3, xx + r() * 4 - 2, 2 * h / 3, xx + r() * 3 - 1.5, h); g.stroke(); }
-    g.fillStyle = '#1b130c'; g.fillRect(x, 0, 3, h);
+    const x = i * 32, lv = 140 + r() * 40 | 0; g.fillStyle = `hsl(${24 + r() * 7},${42 + r() * 12}%,${29 + r() * 8}%)`; g.fillRect(x, 0, 32, h);
+    b.fillStyle = `rgb(${lv},${lv},${lv})`; b.fillRect(x, 0, 32, h);
+    for (let k = 0; k < 36; k++) {
+      g.strokeStyle = `rgba(45,22,8,${0.07 + r() * 0.13})`; g.lineWidth = 1; const xx = x + 3 + r() * 29, c1 = r() * 4 - 2, c2 = r() * 4 - 2, c3 = r() * 3 - 1.5;
+      const path = c => { c.beginPath(); c.moveTo(xx, 0); c.bezierCurveTo(xx + c1, h / 3, xx + c2, 2 * h / 3, xx + c3, h); c.stroke(); };
+      path(g); b.strokeStyle = 'rgba(255,255,255,0.22)'; b.lineWidth = 1.2; path(b);
+    }
+    g.fillStyle = `rgba(190,185,175,${0.05 + r() * 0.08})`; g.fillRect(x + 3, 0, 29, h); // silvered by sun and salt
+    g.fillStyle = '#1b130c'; g.fillRect(x, 0, 3, h); b.fillStyle = '#141414'; b.fillRect(x, 0, 3, h);
   }
 });
+const teakBumpTex = new THREE.CanvasTexture(teakBump); teakBumpTex.wrapS = teakBumpTex.wrapT = THREE.RepeatWrapping;
 const deckTex = canvasTex(128, 128, (g, w, h) => {
   g.fillStyle = '#e7e3d9'; g.fillRect(0, 0, w, h); const r = mulberry(9);
   for (let i = 0; i < 1600; i++) { g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.14)'; g.fillRect(r() * w, r() * h, 1.5, 1.5); }
   g.strokeStyle = 'rgba(0,0,0,0.045)'; for (let i = 0; i < w; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + h, h); g.stroke(); g.beginPath(); g.moveTo(i, h); g.lineTo(i + h, 0); g.stroke(); }
+  for (let i = 0; i < 5; i++) { g.strokeStyle = `rgba(70,65,55,${0.03 + r() * 0.04})`; g.lineWidth = 2 + r() * 5; g.lineCap = 'round'; const x = r() * w, y = r() * h; g.beginPath(); g.moveTo(x, y); g.lineTo(x + r() * 30 - 15, y + r() * 30 - 15); g.stroke(); } // scuffs
+});
+const deckBump = dataTex(128, 128, (g, w, h) => { // moulded non-slip: raised diamonds between the grooves
+  g.fillStyle = '#d0d0d0'; g.fillRect(0, 0, w, h); g.strokeStyle = '#303030'; g.lineWidth = 2.2;
+  for (let i = -w; i < 2 * w; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + h, h); g.stroke(); g.beginPath(); g.moveTo(i, h); g.lineTo(i + h, 0); g.stroke(); }
+  const r = mulberry(19); for (let i = 0; i < 900; i++) { g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.25)'; g.fillRect(r() * w, r() * h, 1, 1); }
+});
+deckBump.repeat.set(2, 2);
+const woodTex = canvasTex(256, 256, (g, w, h) => { // varnished mahogany: long grain, multiplied by the material colour
+  const r = mulberry(23); g.fillStyle = '#d8d8d8'; g.fillRect(0, 0, w, h);
+  for (let k = 0; k < 140; k++) { const x = r() * w, a = 0.04 + r() * 0.12, lw = 0.6 + r() * 2.5, c1 = r() * 10 - 5, c2 = r() * 10 - 5; g.strokeStyle = r() < 0.7 ? `rgba(60,30,15,${a})` : `rgba(255,235,210,${a})`; g.lineWidth = lw; g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + c1, h / 3, x + c2, 2 * h / 3, x, h); g.stroke(); }
+  for (let k = 0; k < 6; k++) { const y = r() * h; g.fillStyle = `rgba(255,240,220,${0.04 + r() * 0.05})`; g.fillRect(0, y, w, 4 + r() * 14); } // ray flecks
+});
+const brushTex = dataTex(64, 256, (g, w, h) => { // brushed metal: roughness streaks along v (the length of a tube)
+  g.fillStyle = '#b0b0b0'; g.fillRect(0, 0, w, h); const r = mulberry(31);
+  for (let k = 0; k < 220; k++) { const v = 120 + r() * 135 | 0; g.fillStyle = `rgba(${v},${v},${v},0.5)`; g.fillRect(r() * w, 0, 0.5 + r() * 1.2, h); }
+});
+const ropeBump = dataTex(64, 64, (g, w, h) => { // three-strand lay: diagonal strands
+  g.fillStyle = '#404040'; g.fillRect(0, 0, w, h);
+  for (let k = -3; k < 6; k++) { g.save(); g.translate(k * w / 3, 0); g.transform(1, 0, 1, 1, 0, 0); g.fillStyle = '#e0e0e0'; g.fillRect(2, 0, w / 3 - 4, h); g.restore(); }
 });
 deckTex.repeat.set(2, 2);
 function sailTex(o) { // o: {base, seam, uv (strip colour), battens, reefs, text, textCol, seams}
-  return canvasTex(256, 512, (g, w, h) => {
-    const Y = v => (1 - v) * h, X = u => u * w;
-    g.fillStyle = o.base; g.fillRect(0, 0, w, h);
+  // the colour map, plus a bump map (t.userData.bump) of the cloth build: panel seams with their stitching, batten
+  // pockets, corner patches and the leech tape stand slightly proud and catch a grazing light
+  const bc = document.createElement('canvas'); bc.width = 256; bc.height = 512; const bg = bc.getContext('2d');
+  const t = canvasTex(256, 512, (g, w, h) => {
+    const Y = v => (1 - v) * h, X = u => u * w, both = f => { f(g, 1); f(bg, 0); };
+    g.fillStyle = o.base; g.fillRect(0, 0, w, h); bg.fillStyle = '#808080'; bg.fillRect(0, 0, w, h);
     const r = mulberry(o.seed || 4);
-    for (let i = 0; i < 2500; i++) { g.fillStyle = `rgba(150,140,120,${r() * 0.05})`; g.fillRect(r() * w, r() * h, 2, 1); }
-    g.strokeStyle = o.seam; g.lineWidth = 1.5;
+    for (let i = 0; i < 2500; i++) { const x = r() * w, y = r() * h, a = r(); g.fillStyle = `rgba(150,140,120,${a * 0.05})`; g.fillRect(x, y, 2, 1); bg.fillStyle = `rgba(0,0,0,${a * 0.12})`; bg.fillRect(x, y, 2, 1); }
     const n = o.seams || 12;
-    for (let k = 1; k < n; k++) { const y = Y(k / n); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.globalAlpha = 0.4; g.beginPath(); g.moveTo(0, y + 3); g.lineTo(w, y + 3); g.stroke(); g.globalAlpha = 1; }
-    g.fillStyle = 'rgba(190,180,160,0.5)';
-    g.beginPath(); g.moveTo(0, h); g.lineTo(X(0.16), h); g.lineTo(0, Y(0.07)); g.fill();
-    g.beginPath(); g.moveTo(w, h); g.lineTo(X(0.8), h); g.lineTo(w, Y(0.09)); g.fill();
-    g.fillRect(0, 0, w, Y(0.95));
-    if (o.uv) { g.fillStyle = o.uv; g.fillRect(X(0.925), 0, w, h); g.fillRect(0, Y(0.045), w, h); }
-    if (o.battens) o.battens.forEach(v => { g.fillStyle = 'rgba(110,100,85,0.5)'; g.fillRect(X(o.full ? 0.03 : 0.66), Y(v) - 4, X(o.full ? 0.97 : 0.34), 8); g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(X(o.full ? 0.04 : 0.67), Y(v) - 2, X(o.full ? 0.95 : 0.32), 3); });
-    if (o.reefs) o.reefs.forEach(v => { g.fillStyle = 'rgba(95,85,70,0.55)'; for (let u = 0.06; u < 0.95; u += 0.06) { g.beginPath(); g.arc(X(u), Y(v), 2.2, 0, 7); g.fill(); } g.fillStyle = 'rgba(190,180,160,0.6)'; g.fillRect(0, Y(v) - 7, X(0.06), 14); g.fillRect(X(0.94), Y(v) - 7, X(0.06), 14); });
+    for (let k = 1; k < n; k++) {
+      const y = Y(k / n);
+      g.strokeStyle = o.seam; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.globalAlpha = 0.4; g.beginPath(); g.moveTo(0, y + 3); g.lineTo(w, y + 3); g.stroke(); g.globalAlpha = 1;
+      g.strokeStyle = 'rgba(90,85,75,0.16)'; g.lineWidth = 0.6; for (const d of [-1.5, 4.5]) { g.beginPath(); g.moveTo(0, y + d); g.lineTo(w, y + d); g.stroke(); } // stitching
+      bg.fillStyle = '#b4b4b4'; bg.fillRect(0, y - 1.5, w, 6); bg.fillStyle = '#6a6a6a'; bg.fillRect(0, y - 2, w, 0.8); bg.fillRect(0, y + 4.6, w, 0.8);
+    }
+    both((c, col) => { c.fillStyle = col ? 'rgba(190,180,160,0.5)' : '#a8a8a8';
+      c.beginPath(); c.moveTo(0, h); c.lineTo(X(0.16), h); c.lineTo(0, Y(0.07)); c.fill();
+      c.beginPath(); c.moveTo(w, h); c.lineTo(X(0.8), h); c.lineTo(w, Y(0.09)); c.fill();
+      c.fillRect(0, 0, w, Y(0.95)); });
+    if (o.uv) { g.fillStyle = o.uv; g.fillRect(X(0.925), 0, w, h); g.fillRect(0, Y(0.045), w, h); bg.fillStyle = '#a0a0a0'; bg.fillRect(X(0.925), 0, w, h); bg.fillRect(0, Y(0.045), w, h); }
+    if (o.battens) o.battens.forEach(v => { g.fillStyle = 'rgba(110,100,85,0.5)'; g.fillRect(X(o.full ? 0.03 : 0.66), Y(v) - 4, X(o.full ? 0.97 : 0.34), 8); g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(X(o.full ? 0.04 : 0.67), Y(v) - 2, X(o.full ? 0.95 : 0.32), 3);
+      bg.fillStyle = '#d8d8d8'; bg.fillRect(X(o.full ? 0.03 : 0.66), Y(v) - 4, X(o.full ? 0.97 : 0.34), 8); bg.fillStyle = '#f0f0f0'; bg.fillRect(X(o.full ? 0.04 : 0.67), Y(v) - 2, X(o.full ? 0.95 : 0.32), 3); });
+    if (o.reefs) o.reefs.forEach(v => { g.fillStyle = 'rgba(95,85,70,0.55)'; for (let u = 0.06; u < 0.95; u += 0.06) { g.beginPath(); g.arc(X(u), Y(v), 2.2, 0, 7); g.fill(); bg.fillStyle = '#e0e0e0'; bg.beginPath(); bg.arc(X(u), Y(v), 3, 0, 7); bg.fill(); } g.fillStyle = 'rgba(190,180,160,0.6)'; g.fillRect(0, Y(v) - 7, X(0.06), 14); g.fillRect(X(0.94), Y(v) - 7, X(0.06), 14); bg.fillStyle = '#b0b0b0'; bg.fillRect(0, Y(v) - 7, X(0.06), 14); bg.fillRect(X(0.94), Y(v) - 7, X(0.06), 14); });
     if (o.text) { g.fillStyle = o.textCol; g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.fillText(o.text, X(0.5), Y(0.7)); }
-    g.fillStyle = 'rgba(120,110,95,0.6)'; g.fillRect(w - 3, 0, 3, h);
+    g.fillStyle = 'rgba(120,110,95,0.6)'; g.fillRect(w - 3, 0, 3, h); bg.fillStyle = '#b8b8b8'; bg.fillRect(w - 5, 0, 5, h);
   });
+  const bt = new THREE.CanvasTexture(bc); bt.anisotropy = t.anisotropy; t.userData.bump = bt; return t;
 }
 const compassTex = canvasTex(128, 128, (g, w) => {
   g.fillStyle = '#16191c'; g.fillRect(0, 0, w, w); g.translate(64, 64);
@@ -50,11 +92,14 @@ const compassTex = canvasTex(128, 128, (g, w) => {
 });
 
 const std = (o) => new THREE.MeshStandardMaterial(o);
+// physical material (clearcoat: varnish, gelcoat, glossy paint) on capable screens; plain standard on phones
+const phys = o => { if (!LOWQ) return new THREE.MeshPhysicalMaterial(o); const p = Object.assign({}, o); for (const k of ['clearcoat', 'clearcoatRoughness']) delete p[k]; return std(p); };
+const brushed = (rep) => { const t = brushTex.clone(); t.needsUpdate = true; t.repeat.set(rep, 1); return t; };
 const M = {
-  gel: std({ color: 0xf2f1ec, roughness: 0.3 }),
-  deck: std({ map: deckTex, roughness: 0.85 }),
-  metal: std({ color: 0xd8dde2, roughness: 0.22, metalness: 0.95 }),
-  alu: std({ color: 0xbcc3c9, roughness: 0.42, metalness: 0.75 }),
+  gel: phys({ color: 0xf2f1ec, roughness: 0.32, clearcoat: 0.6, clearcoatRoughness: 0.1 }),
+  deck: std({ map: deckTex, bumpMap: deckBump, bumpScale: 1.2, roughness: 0.85 }),
+  metal: std({ color: 0xd8dde2, roughness: 0.3, roughnessMap: brushed(2), metalness: 0.95 }),
+  alu: std({ color: 0xbcc3c9, roughness: 0.5, roughnessMap: brushed(1), metalness: 0.75 }),
   dark: std({ color: 0x15181b, roughness: 0.55 }),
   glass: std({ color: 0x0a0f13, roughness: 0.06, metalness: 0.5 }),
   wire: std({ color: 0x9ea6ad, roughness: 0.35, metalness: 0.85 }),
@@ -66,8 +111,8 @@ const M = {
   orange: std({ color: 0xe0592a, roughness: 0.6 }),
   leather: std({ color: 0x1b1a19, roughness: 0.65 }),
   compass: std({ map: compassTex, roughness: 0.4 }),
-  varnish: std({ color: 0x6b3a1a, roughness: 0.22 }),
-  brass: std({ color: 0xc9a24a, roughness: 0.3, metalness: 0.9 }),
+  varnish: phys({ color: 0x7a4220, map: woodTex, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06 }),
+  brass: std({ color: 0xc9a24a, roughness: 0.34, roughnessMap: brushed(3), metalness: 0.9 }),
   bronze: std({ color: 0x8a6a3c, roughness: 0.38, metalness: 0.85 }),
   dome: std({ color: 0x223344, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.25 }),
   solar: std({ color: 0x0f1a2e, roughness: 0.15, metalness: 0.4 }),
@@ -78,7 +123,7 @@ const sharedMats = new Set(Object.values(M));
 const teakCache = {};
 function teakMat(ru, rv) {
   const k = ru.toFixed(1) + '_' + rv.toFixed(1);
-  if (!teakCache[k]) { const t = teakTex.clone(); t.needsUpdate = true; t.repeat.set(ru, rv); teakCache[k] = std({ map: t, roughness: 0.78 }); sharedMats.add(teakCache[k]); }
+  if (!teakCache[k]) { const t = teakTex.clone(), b = teakBumpTex.clone(); t.needsUpdate = b.needsUpdate = true; t.repeat.set(ru, rv); b.repeat.set(ru, rv); teakCache[k] = std({ map: t, bumpMap: b, bumpScale: 1.5, roughness: 0.8 }); sharedMats.add(teakCache[k]); }
   return teakCache[k];
 }
 function mesh(g, m, parent = yacht, cast = true) { const o = new THREE.Mesh(g, m); o.castShadow = cast; o.receiveShadow = true; parent.add(o); return o; }
@@ -187,12 +232,26 @@ function hullGeometry(H) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aSheer', new THREE.Float32BufferAttribute(sh, 1));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
+// boat finish uniforms: the boat's inverse world matrix (shaders work in the boat frame), the baked top-down height map
+// used for ambient occlusion, and the wet-hull texture (how high the water has reached along each side, drying off)
+const FIN = {
+  uBoatInv: { value: new THREE.Matrix4() }, uAO: { value: null }, uAOb: { value: new THREE.Vector4(0, 0, 1, 1) }, uAOl: { value: new THREE.Vector3(1, 3, 5) }, uAOk: { value: 0 },
+  wet: new Uint8Array(16 * 4 * 4), wetH: new Float32Array(16 * 4).fill(-0.5), uWetT: { value: null }, uWetP: { value: new THREE.Vector4(0, 1, 0, 0) },
+};
+FIN.uWetT.value = new THREE.DataTexture(FIN.wet, 16, 4, THREE.RGBAFormat); FIN.uWetT.value.magFilter = FIN.uWetT.value.minFilter = THREE.LinearFilter; FIN.uWetT.value.needsUpdate = true;
+const FIN_VS = 'uniform mat4 uBoatInv; varying vec3 vBL;\n', FIN_VS_MAIN = 'vBL=(uBoatInv*modelMatrix*vec4(transformed,1.0)).xyz;';
+// bump a shading normal by a procedural height (metres) via screen derivatives, like a bump map without a texture
+const BUMP_GLSL = `vec3 bumpH(vec3 n, float h){ vec3 dpx=dFdx(-vViewPosition), dpy=dFdy(-vViewPosition); float hx=dFdx(h), hy=dFdy(h);
+  vec3 r1=cross(dpy,n), r2=cross(n,dpx); float det=dot(dpx,r1); vec3 gr=sign(det)*(hx*r1+hy*r2); return normalize(abs(det)*n-gr); }`;
 function hullMaterial(o) { // top/cove/boot/bottom colours (linear), boot band heights, cove offsets below sheer; o.alu adds welded plate detail
-  const m = std({ color: 0xffffff, roughness: o.rough, metalness: o.metal || 0 });
+  // painted and gelcoat hulls get a clearcoat (on capable screens), faint fairing waves in the reflections, a waterline
+  // stain and salt/dirt streaks; every hull darkens and turns glossy where the sea has wetted it (FIN.uWetT)
+  const coat = !o.alu && !LOWQ;
+  const m = coat ? new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: o.rough, metalness: o.metal || 0, clearcoat: 0.8, clearcoatRoughness: 0.08 }) : std({ color: 0xffffff, roughness: o.rough, metalness: o.metal || 0 });
   const v3 = c => `vec3(${c.map(x => x.toFixed(4)).join(',')})`;
   const coves = (o.coves || []).map(([a, b]) => `c=mix(c,${v3(o.cove)},smoothstep(${a}-fw,${a},dS)*(1.0-smoothstep(${b},${b}+fw,dS)));`).join('\n');
   const alu = o.alu ? `
-      vec3 P=vLP; float fz=max(fwidth(P.z),1e-4), fy=max(fwidth(P.y),1e-4);
+      float fz=max(fwidth(P.z),1e-4), fy=max(fwidth(P.y),1e-4);
       float br=hn(vec2(P.z*0.35,P.y*60.0))*0.6+hn(vec2(P.z*1.7,P.y*14.0))*0.4;
       float dz=abs(fract(P.z/2.35+0.31)-0.5)*2.35, dy=min(abs(P.y-0.82),abs(P.y-(vSh-0.62)));
       float seam=max(1.0-smoothstep(0.004,0.004+fz*1.5,dz),1.0-smoothstep(0.004,0.004+fy*1.5,dy))*step(0.06,P.y);
@@ -201,24 +260,44 @@ function hullMaterial(o) { // top/cove/boot/bottom colours (linear), boot band h
       float streak=smoothstep(0.55,0.95,hn(vec2(P.z*2.6,1.3)))*smoothstep(vSh-0.05,vSh-1.1,P.y)*smoothstep(0.3,0.9,P.y)*(0.6+0.4*hn(vec2(P.z*9.0,P.y*2.0)));
       c*=0.9+0.16*br; c=mix(c,c*0.62,seam*0.75); c=mix(c,c*1.08,bead*0.4*(1.0-seam));
       c=mix(c,c*vec3(0.72,0.74,0.62),wl*0.75); c=mix(c,c*vec3(0.86,0.86,0.84),streak*0.5);
-      aluR=(br-0.5)*0.14+seam*0.3+wl*0.25+streak*0.12;` : '';
+      aluR=(br-0.5)*0.14+seam*0.3+wl*0.25+streak*0.12;` : `
+      { float lum=dot(c,vec3(0.333)), dk=1.0-smoothstep(0.05,0.3,lum); // dark paint shows salt, light gelcoat shows dirt
+        float st=smoothstep(0.5,0.92,hn(vec2(P.z*2.3,7.1)))*smoothstep(vSh-0.02,vSh-0.9,P.y)*(0.5+0.5*hn(vec2(P.z*11.0,P.y*1.5)));
+        float wl0=${(o.boot ? o.bootHi : o.bootLo).toFixed(3)}, wl=smoothstep(wl0,wl0+0.01,P.y)*(1.0-smoothstep(wl0+0.02,wl0+0.06+0.05*hn(vec2(P.z*1.4,2.0)),P.y));
+        c=mix(c,mix(c*vec3(0.9,0.88,0.8),c+vec3(0.05,0.05,0.045),dk),st*0.55);
+        c=mix(c,mix(c*vec3(0.83,0.79,0.62),c+vec3(0.06,0.06,0.05),dk),wl*0.6); aluR=wl*0.2+st*0.05; }`;
   m.onBeforeCompile = s => {
-    s.vertexShader = 'attribute float aSheer; varying float vLY; varying float vSh; varying vec3 vLP;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLY=position.y; vSh=aSheer; vLP=position;');
-    s.fragmentShader = `varying float vLY; varying float vSh; varying vec3 vLP;
+    for (const k of ['uBoatInv', 'uWetT', 'uWetP']) s.uniforms[k] = FIN[k];
+    s.vertexShader = FIN_VS + 'attribute float aSheer; varying float vLY; varying float vSh; varying vec3 vLP;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLY=position.y; vSh=aSheer; vLP=position;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n' + FIN_VS_MAIN);
+    s.fragmentShader = `varying float vLY; varying float vSh; varying vec3 vLP; varying vec3 vBL; uniform sampler2D uWetT; uniform vec4 uWetP;
       float hh(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
       float hn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hh(i),hh(i+vec2(1,0)),f.x),mix(hh(i+vec2(0,1)),hh(i+vec2(1,1)),f.x),f.y); }
-      ` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-      float fw=max(fwidth(vLY),1e-4)*1.2, dS=vSh-vLY, aluR=0.0;
+      ` + s.fragmentShader.replace('#include <bumpmap_pars_fragment>', '#include <bumpmap_pars_fragment>\n' + BUMP_GLSL).replace('#include <color_fragment>', `#include <color_fragment>
+      vec3 P=vLP; float fw=max(fwidth(vLY),1e-4)*1.2, dS=vSh-vLY, aluR=0.0;
       vec3 c=${v3(o.top)};
       ${alu}
       ${coves}
       ${o.boot ? `c=mix(c,${v3(o.boot)},1.0-smoothstep(${o.bootHi}-fw,${o.bootHi},vLY));` : ''}
       float bot=1.0-smoothstep(${o.bootLo},${o.bootLo}+fw,vLY);
       c=mix(c,${v3(o.bottom)},bot);
-      diffuseColor.rgb=c;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=clamp(roughnessFactor+aluR*(1.0-bot)+bot*0.5,0.04,1.0);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor*=1.0-bot;');
+      // wet: the line the water last reached on this side at this station (twin hulls: 4 strips), ragged, with runnels
+      float wetK; {
+        float hx=uWetP.z>0.0 ? step(0.0,vBL.x) : 0.0, xo=uWetP.z>0.0 ? (hx*2.0-1.0)*uWetP.z : 0.0, sd=step(0.0,vBL.x-xo);
+        float tt=clamp((vBL.z-uWetP.x)/uWetP.y,0.0,1.0), wh=texture2D(uWetT,vec2((tt*15.0+0.5)/16.0,(hx*2.0+sd+0.5)/4.0)).r*3.0-0.5;
+        wh+=(hn(vec2(vBL.z*5.0,1.7))-0.5)*0.08+(hn(vec2(vBL.z*23.0,4.1))-0.5)*0.03;
+        float run=smoothstep(0.82,0.95,hn(vec2(vBL.z*31.0,0.5)))*smoothstep(wh+0.3,wh,vBL.y);
+        wetK=max(1.0-smoothstep(wh-0.05,wh+0.01,vBL.y),run*0.7)*step(-0.45,wh); }
+      c*=1.0-wetK*mix(0.14,0.35,bot);
+      diffuseColor.rgb=c;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=clamp(roughnessFactor+aluR*(1.0-bot)+bot*0.5,0.04,1.0); roughnessFactor=mix(roughnessFactor,0.05,wetK);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor*=1.0-bot;')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      ${LOWQ ? '' : `normal=bumpH(normal,(hn(vec2(vLP.z*1.3,vLP.y*2.5))-0.5)*${o.alu ? '0.004' : '0.0015'}+(hn(vec2(vLP.z*0.45+3.0,vLP.y*0.9))-0.5)*0.003);`}`);
+    if (coat) s.fragmentShader = s.fragmentShader.replace('#include <clearcoat_normal_fragment_maps>', '#include <clearcoat_normal_fragment_maps>\nclearcoatNormal=normal;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat=mix(material.clearcoat*(1.0-bot),1.0,wetK);');
   };
-  m.customProgramCacheKey = () => 'hull2' + JSON.stringify(o);
+  m.customProgramCacheKey = () => 'hull3' + JSON.stringify(o) + LOWQ;
+  m.userData.hull = true;
   return m;
 }
 function deckMesh(H, holes, mat, lift = 0.004) {
@@ -460,6 +539,7 @@ function updateSails(b, t) {
       let x = side * 0.115 * chord * Math.sin(Math.PI * Math.pow(u, 0.75)) * fill * (0.55 + 0.45 * press) * (R.stack ? 0.08 + 0.92 * smooth(0.02, 0.22, v) : 0.3 + 0.7 * smooth(0, 0.22, v));
       x += side * v * v * 0.1 * foot * u * fill;
       x += luff * Math.sin(u * 7 - t * 22 / Math.sqrt(S) + v * 3) * 0.025 * foot * u * (0.4 + v) * flutter;
+      x += Math.sin(v * 17 - t * 13 / Math.sqrt(S) + u * 2) * 0.0035 * foot * smooth(0.82, 1, u) * (0.2 + press) * flutter; // the leech trembles
       const k = (j * (nu + 1) + i) * 3; P[k] = x; P[k + 1] = y; P[k + 2] = z;
     }
     G.mainSail.geometry.attributes.position.needsUpdate = true; G.mainSail.geometry.computeVertexNormals();
@@ -475,6 +555,7 @@ function updateSails(b, t) {
       const y = lerp(ly, fy, u) - Math.sin(u * Math.PI) * 0.03 * R.jibFoot * (1 - v), z = lerp(lz, fz, u), chord = (1 - v) * cz;
       let x = js * 0.12 * chord * Math.sin(Math.PI * Math.pow(u, 0.7)) * fill * (0.6 + 0.4 * press) + js * v * 0.06 * R.jibFoot * u * fill;
       x += luff * Math.sin(u * 8 - t * 26 / Math.sqrt(S) + v * 4) * 0.028 * R.jibFoot * u * (1 - v * 0.5) * flutter;
+      x += Math.sin(v * 15 - t * 15 / Math.sqrt(S) + u * 2) * 0.004 * R.jibFoot * smooth(0.8, 1, u) * (0.2 + press) * flutter;
       const k = (j * (nu + 1) + i) * 3; JP[k] = x; JP[k + 1] = y; JP[k + 2] = z;
     }
     G.jibSail.geometry.attributes.position.needsUpdate = true; G.jibSail.geometry.computeVertexNormals();
@@ -520,4 +601,82 @@ function setBoatModel(id) {
   boat.remove(yacht); yacht = new THREE.Group(); boat.add(yacht);
   BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id]; BT.hull = lastHull;
   BT.rudders = BT.rudders || []; BT.wheels = BT.wheels || [];
+  finishBoat();
+}
+
+// ---------- boat finish: baked ambient occlusion, sail translucency, rope lay (all shading, no geometry)
+// AO: the built boat is rendered once from straight above into a height map (top surface y in the boat frame). A
+// surface lower than the blurred heights around it (cockpit sole under the seats, deck along the coachroof and toe
+// rail, the foot of the mast and fittings) sees less sky, so its sky light and reflections are dimmed. Three blur
+// radii come from the mipmaps.
+const AO = { rt: new THREE.WebGLRenderTarget(LOWQ ? 128 : 256, LOWQ ? 256 : 512, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter }),
+  scene: new THREE.Scene(), cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 400),
+  mat: new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { uClip: { value: 10 } },
+    vertexShader: 'varying float vY; void main(){ vec4 w=modelMatrix*vec4(position,1.0); vY=w.y; gl_Position=projectionMatrix*viewMatrix*w; }',
+    fragmentShader: 'uniform float uClip; varying float vY; void main(){ if(vY>uClip) discard; gl_FragColor=vec4(vY,0.0,0.0,1.0); }' }) };
+AO.floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), AO.mat); AO.floor.position.y = -0.6; AO.scene.add(AO.floor);
+AO.scene.overrideMaterial = AO.mat; AO.cam.up.set(0, 0, -1); FIN.uAO.value = AO.rt.texture;
+const AO_GLSL = `uniform sampler2D uAO; uniform vec4 uAOb; uniform vec3 uAOl; uniform float uAOk; varying vec3 vBL;
+float bakedAO(){ vec2 au=(vBL.xz-uAOb.xy)/uAOb.zw; if(uAOk<=0.0||au.x<=0.0||au.x>=1.0||au.y<=0.0||au.y>=1.0) return 1.0;
+  float y=vBL.y+0.015, o=clamp((textureLod(uAO,au,uAOl.x).r-y)/0.15,0.0,1.0)*0.3+clamp((textureLod(uAO,au,uAOl.y).r-y)/0.4,0.0,1.0)*0.4+clamp((textureLod(uAO,au,uAOl.z).r-y)/1.0,0.0,1.0)*0.3;
+  return 1.0-o*uAOk; }`;
+function aoPatch(m) {
+  if (m.userData.fin || Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile')) return;
+  m.userData.fin = 1;
+  m.onBeforeCompile = s => {
+    for (const k of ['uBoatInv', 'uAO', 'uAOb', 'uAOl', 'uAOk']) s.uniforms[k] = FIN[k];
+    s.vertexShader = FIN_VS + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n' + FIN_VS_MAIN);
+    s.fragmentShader = AO_GLSL + '\n' + s.fragmentShader.replace('#include <aomap_fragment>', `{ float bao=bakedAO(); reflectedLight.indirectDiffuse*=bao; reflectedLight.indirectSpecular*=bao; reflectedLight.directDiffuse*=mix(1.0,bao,0.3); }
+      #include <aomap_fragment>`);
+  };
+  const ck = m.customProgramCacheKey.bind(m); m.customProgramCacheKey = () => 'bao|' + ck();
+}
+// sails: sunlight through the cloth when the sun is behind it (seams, battens and patches stand out darker), plus the
+// cloth bump (seams and stitching)
+function sailPatch(m) {
+  if (m.userData.fin) return; m.userData.fin = 1;
+  if (m.map && m.map.userData.bump) { m.bumpMap = m.map.userData.bump; m.bumpScale = 0.6; }
+  m.onBeforeCompile = s => {
+    s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      #if NUM_DIR_LIGHTS > 0
+      { float th=dot(diffuseColor.rgb,vec3(0.3333)), tr=th*th*th*th;
+        for(int i=0;i<NUM_DIR_LIGHTS;i++){ float bk=max(-dot(normal,directionalLights[i].direction),0.0);
+          reflectedLight.directDiffuse+=directionalLights[i].color*diffuseColor.rgb*bk*tr*0.7; } }
+      #endif`);
+  };
+  m.customProgramCacheKey = () => 'sailT';
+}
+function finishBoat() {
+  const H = BT.hull, R = BT.rig, tw = BT.twin || 0;
+  // which materials get what
+  yacht.traverse(o => {
+    if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
+    const m = o.material;
+    if (R && (o === R.mainSail || o === R.jibSail)) { sailPatch(m); return; }
+    if (!m.isMeshStandardMaterial || m.transparent || m.userData.hull || m === navMat) return;
+    if (o.geometry.type === 'TorusGeometry' && m.roughness >= 0.8 && !m.metalness && !m.bumpMap && !m.map) { // coiled rope: the strands of the lay
+      const p = o.geometry.parameters, b = ropeBump.clone(); b.needsUpdate = true; b.repeat.set(Math.round(p.radius * 2 * Math.PI / (p.tube * 5)), 1); m.bumpMap = b; m.bumpScale = 3;
+    }
+    aoPatch(m);
+  });
+  if (!H) { FIN.uAOk.value = 0; return; }
+  // height map: hull footprint (both hulls of a cat), rig and thin wires hidden, nothing above the clip height
+  let hbMax = 0, shMax = 0; for (let i = 0; i <= 32; i++) { hbMax = Math.max(hbMax, H.halfBeam(i / 32)); shMax = Math.max(shMax, H.sheer(i / 32)); }
+  const w = 2 * (hbMax + tw) + 0.6, z0 = H.z0 - 0.3, len = H.loa + 0.6, cx = 0, cz = z0 + len / 2;
+  const hidden = [];
+  const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } };
+  if (R) { hide(R.mainPivot); hide(R.jibPivot); }
+  yacht.traverse(o => { if (!o.isMesh) return; const g = o.geometry; if (o.material && o.material.transparent) hide(o); else if (g === CYL ? o.scale.x < 0.03 : g.type === 'TubeGeometry' && g.parameters.radius < 0.02) hide(o); else if (o.isPoints) hide(o); });
+  yacht.traverse(o => { if (o.isPoints || (o.material && !o.isMesh)) hide(o); });
+  const parent = yacht.parent, pos = yacht.position.clone(), rot = yacht.rotation.clone();
+  AO.scene.add(yacht); yacht.position.set(0, 0, 0); yacht.rotation.set(0, 0, 0); yacht.updateMatrixWorld(true);
+  AO.mat.uniforms.uClip.value = shMax + 2.2;
+  Object.assign(AO.cam, { left: -w / 2, right: w / 2, top: len / 2, bottom: -len / 2 }); AO.cam.position.set(cx, 100, cz); AO.cam.lookAt(cx, 0, cz); AO.cam.updateProjectionMatrix(); AO.cam.updateMatrixWorld();
+  AO.floor.position.set(cx, -0.6, cz); AO.floor.updateMatrixWorld();
+  const prevRT = renderer.getRenderTarget(), prevSh = renderer.shadowMap.autoUpdate; renderer.shadowMap.autoUpdate = false;
+  renderer.setRenderTarget(AO.rt); renderer.clear(); renderer.render(AO.scene, AO.cam); renderer.setRenderTarget(prevRT); renderer.shadowMap.autoUpdate = prevSh;
+  parent.add(yacht); yacht.position.copy(pos); yacht.rotation.copy(rot); hidden.forEach(o => o.visible = true);
+  const tex = Math.max(w / AO.rt.width, len / AO.rt.height), lod = r => Math.max(0, Math.log2(r / tex));
+  FIN.uAOb.value.set(cx - w / 2, cz + len / 2, w, -len); FIN.uAOl.value.set(lod(0.07), lod(0.25), lod(0.7)); FIN.uAOk.value = 0.75;
+  FIN.uWetP.value.set(H.z0, H.loa, tw, 0); FIN.wetH.fill(-0.5); FIN.wet.fill(0); FIN.uWetT.value.needsUpdate = true;
 }

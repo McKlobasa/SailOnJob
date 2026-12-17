@@ -99,8 +99,8 @@ BUILDERS.jclass = () => {
   const zOf = t => H.z0 + t * H.loa, tOf = z => (z - H.z0) / H.loa, sz = z => H.sheer(tOf(z)), hz = z => H.halfBeam(tOf(z));
   const MAST_Z = -6.5, CZ0 = 12.6, CZ1 = 16.4, CW = 1.15, DKc = sz(14.5), SOLE = DKc - 0.65;
   mesh(hullGeometry(H), hullMaterial({ top: [0.006, 0.016, 0.05], cove: [0.5, 0.31, 0.06], coves: [[0.14, 0.175]], boot: [0.85, 0.85, 0.83], bootHi: 0.24, bootLo: 0.08, bottom: [0.09, 0.022, 0.026], rough: 0.16 }));
-  const dt = teakTex.clone(); dt.needsUpdate = true; dt.repeat.set(1 / 0.56, 1 / 4);
-  deckMesh(H, [[-CW, CW, CZ0, CZ1]], std({ map: dt, roughness: 0.75 }));
+  const dt = teakTex.clone(), db = teakBumpTex.clone(); dt.needsUpdate = db.needsUpdate = true; dt.repeat.set(1 / 0.56, 1 / 4); db.repeat.copy(dt.repeat);
+  deckMesh(H, [[-CW, CW, CZ0, CZ1]], std({ map: dt, bumpMap: db, bumpScale: 1.5, roughness: 0.75 }));
   toeRail(H, 0.06, M.varnish, 0.06);
   { // keel & rudder: long keel blended into the canoe body
     const kh = z => H.keelY(tOf(z)) + 0.35, sh = new THREE.Shape();
