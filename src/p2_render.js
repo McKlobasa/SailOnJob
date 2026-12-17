@@ -67,27 +67,82 @@ const U = { // shared uniforms
   uCloudSun: { value: new THREE.Vector3() }, uMoon: { value: new THREE.Vector3(0, 1, 0) }, uMoonCol: { value: new THREE.Vector3() },
   uAmb: { value: new THREE.Vector3() }, uZen: { value: new THREE.Vector3() }, uNight: { value: 0 }, uTime: { value: 0 },
   uFogD: { value: 1 / 19000 }, uCam: { value: new THREE.Vector3() }, uSunE: { value: 5 },
+  uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 }, uCloudK: { value: 0.6 }, uCloudB: { value: 1 },
 };
-skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, uniforms: U,
-  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform vec3 uSun; uniform float uNight; varying vec3 vD; ${ATM_GLSL}
-  void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
-    vec3 c=atmosphere(d,normalize(uSun));
-    c*=mix(1.0,0.16,smoothstep(0.0,-0.2,d0.y));
-    c+=vec3(0.0010,0.0016,0.0034)*uNight*(1.3-0.6*d.y);
-    gl_FragColor=vec4(c,1.0); }`,
-})));
+// cloud layer: one fbm field seen from the camera on the dome, reflected by the sea (sky cube) and casting soft
+// shadows (CLOUD_H up, along the sun). Haze: sky-coloured aerial perspective, thinner with height, with a warm glow toward the sun.
+const CLOUD_H = 700, HAZE_H = 420, HAZE_SUN = 0.035, GLITTER = 40;
+const CLOUD_GLSL = `
+uniform vec2 uCloudOff; uniform float uCover, uCloudK, uCloudB;
+float clh(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float cln(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(clh(i),clh(i+vec2(1,0)),f.x),mix(clh(i+vec2(0,1)),clh(i+vec2(1,1)),f.x),f.y); }
+// 1 in sunlight, darker under a cloud: follow the sun ray up to the cloud layer and look that point up as the dome does
+float cloudShade(vec3 wp){
+  if(uCloudK<0.001||uSun.y<-0.02) return 1.0;
+  vec3 cp=wp+uSun/max(uSun.y,0.14)*(${CLOUD_H}.0-wp.y); vec3 d=normalize(cp-cameraPosition);
+  vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff; float t=0.0,a=0.5;
+  for(int i=0;i<3;i++){ t+=a*cln(uv); uv=mat2(1.6,1.2,-1.2,1.6)*uv; a*=0.5; }
+  return 1.0-smoothstep(uCover-0.03,uCover+0.17,(t+0.047)/0.97)*uCloudK*smoothstep(-0.02,0.1,uSun.y); }`;
+const HAZE_GLSL = `
+float hazeAmt(float fd, float yc, float yp){ // aerial perspective; the air thins with height, so hilltops stand clearer
+  float k=1.0/${HAZE_H}.0, dy=(yp-yc)*k, e0=exp(-max(yc,0.0)*k);
+  float fall=abs(dy)>1e-3 ? (e0-exp(-max(yp,0.0)*k))/dy : e0;
+  return 1.0-exp(-fd*uFogD*fall); }
+vec3 hazeCol(vec3 fdir){ vec3 fc=textureCube(uSky,normalize(vec3(fdir.x,max(fdir.y,0.0)*0.6+0.015,fdir.z))).rgb;
+  return fc+uSunCol*uSunE*${HAZE_SUN}*pow(max(dot(fdir,uSun),0.0),8.0); }`;
+// JS twin of cloudShade() at one point (the boat: it dims the sun light, which only the boat uses unpatched)
+const clFr = v => v - Math.floor(v);
+function clH(x, y) { x = clFr(x * 123.34); y = clFr(y * 456.21); const d = x * (x + 45.32) + y * (y + 45.32); return clFr((x + d) * (y + d)); }
+function clN(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+  const a = clH(ix, iy), b = clH(ix + 1, iy), c = clH(ix, iy + 1), d = clH(ix + 1, iy + 1);
+  return a + (b - a) * fx + (c - a + (d - c - b + a) * fx) * fy;
+}
+function cloudShadeAt(x, y, z) {
+  const s = U.uSun.value, K = U.uCloudK.value; if (K < 0.001 || s.y < -0.02) return 1;
+  const c = camera.position, f = (CLOUD_H - y) / Math.max(s.y, 0.14);
+  let dx = x + s.x * f - c.x, dy = y + s.y * f - c.y, dz = z + s.z * f - c.z; const l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l;
+  let u = dx / (dy + 0.07) * 0.75 + U.uCloudOff.value.x, v = dz / (dy + 0.07) * 0.75 + U.uCloudOff.value.y, t = 0, a = 0.5;
+  for (let i = 0; i < 3; i++) { t += a * clN(u, v); const u2 = 1.6 * u - 1.2 * v; v = 1.2 * u + 1.6 * v; u = u2; a *= 0.5; }
+  return 1 - smooth(U.uCover.value - 0.03, U.uCover.value + 0.17, (t + 0.047) / 0.97) * K * smooth(-0.02, 0.1, s.y);
+}
 const NOISE_GLSL = `
 float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
 float fbm2(vec2 p){ float t=0.0,a=0.5; for(int i=0;i<5;i++){ t+=a*n2(p); p=mat2(1.6,1.2,-1.2,1.6)*p; a*=0.5; } return t/0.97; }`;
-const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: Object.assign({ uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 } }, U),
+const SKYCLOUD_GLSL = `
+uniform vec3 uCloudSun,uZen,uMoonCol;
+vec3 skyClouds(vec3 d, vec3 col, float sd, float y0, float y1){ // y0..y1: fade toward the horizon
+  vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff;
+  float n=fbm2(uv);
+  float dens=smoothstep(uCover,uCover+0.22,n);
+  float wisp=smoothstep(0.6,0.88,fbm2(uv*vec2(0.5,2.3)+7.0))*0.55;
+  dens=max(dens,wisp)*smoothstep(y0,y1,d.y);
+  if(dens<=0.0) return col;
+  vec2 tl=normalize(uSun.xz+vec2(1e-4))*0.07;
+  float sh=clamp(1.0-(fbm2(uv+tl)-n)*4.0,0.25,1.3);
+  float ph=pow(max(sd,0.0),6.0);
+  vec3 lit=uCloudSun*(0.9*sh+1.4*ph)*1.5+uZen*1.6+uMoonCol*0.012*sh;
+  lit=mix(lit,col,exp(-d.y*9.0)*0.55);
+  return mix(col,lit,dens*0.93); }`;
+skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: U,
   vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uCloudSun,uMoon,uMoonCol,uZen; uniform float uNight,uTime,uCover; uniform vec2 uCloudOff; varying vec3 vD;
-  ${NOISE_GLSL}
+  fragmentShader: `uniform vec3 uSun; uniform float uNight; varying vec3 vD; ${ATM_GLSL} ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
+  void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
+    vec3 c=atmosphere(d,normalize(uSun));
+    c*=mix(1.0,0.16,smoothstep(0.0,-0.2,d0.y));
+    c+=vec3(0.0010,0.0016,0.0034)*uNight*(1.3-0.6*d.y);
+    if(d0.y>0.03) c=skyClouds(d0,c,dot(d0,uSun),0.03,0.1); // clouds in the cube, so the sea reflects them (kept off the horizon, which the haze uses)
+    gl_FragColor=vec4(c,1.0); }`,
+})));
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: U,
+  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uMoon; uniform float uNight,uTime,uSunE; varying vec3 vD;
+  ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
   float h31(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
   void main(){
     vec3 d=normalize(vD);
@@ -102,19 +157,8 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THRE
     col+=uMoonCol*0.0025*pow(max(md,0.0),300.0);
     float sd=dot(d,uSun);
     col+=uSunCol*(smoothstep(0.999985,0.999993,sd)*90.0+0.25*pow(max(sd,0.0),1600.0));
-    if(d.y>0.0){
-      vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff;
-      float n=fbm2(uv);
-      float dens=smoothstep(uCover,uCover+0.22,n);
-      float wisp=smoothstep(0.6,0.88,fbm2(uv*vec2(0.5,2.3)+7.0))*0.55;
-      dens=max(dens,wisp)*smoothstep(0.0,0.07,d.y);
-      vec2 tl=normalize(uSun.xz+vec2(1e-4))*0.07;
-      float sh=clamp(1.0-(fbm2(uv+tl)-n)*4.0,0.25,1.3);
-      float ph=pow(max(sd,0.0),6.0);
-      vec3 lit=uCloudSun*(0.9*sh+1.4*ph)*1.5+uZen*1.6+uMoonCol*0.012*sh;
-      lit=mix(lit,col,exp(-d.y*9.0)*0.55);
-      col=mix(col,lit,dens*0.93);
-    }
+    col+=uSunCol*uSunE*${HAZE_SUN}*pow(max(sd,0.0),8.0)*exp(-max(d.y,0.0)*10.0); // the same warm haze around the sun as on far land
+    if(d.y>0.0) col=skyClouds(d,col,sd,0.0,0.07);
     gl_FragColor=vec4(col,1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -125,18 +169,20 @@ skyDome.frustumCulled = false; skyDome.renderOrder = -10; scene.add(skyDome);
 // ---------- material patch: earth curvature + sky-colored aerial perspective
 function patch(mat, extra) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uSky = U.uSky; sh.uniforms.uFogD = U.uFogD;
-    sh.vertexShader = 'varying vec3 vWP;\n' + sh.vertexShader.replace('#include <project_vertex>', `
+    for (const k of ['uSky', 'uFogD', 'uSun', 'uSunCol', 'uSunE', 'uCloudOff', 'uCover', 'uCloudK', 'uCloudB']) sh.uniforms[k] = U[k];
+    sh.vertexShader = 'varying vec3 vWP; varying float vCS; uniform vec3 uSun;\n' + CLOUD_GLSL + '\n' + sh.vertexShader.replace('#include <project_vertex>', `
       vec4 wPos=vec4(transformed,1.0);
       #ifdef USE_INSTANCING
         wPos=instanceMatrix*wPos;
       #endif
-      wPos=modelMatrix*wPos; vec2 cd=wPos.xz-cameraPosition.xz; wPos.y-=dot(cd,cd)*7.848e-8; vWP=wPos.xyz;
+      wPos=modelMatrix*wPos; vec2 cd=wPos.xz-cameraPosition.xz; wPos.y-=dot(cd,cd)*7.848e-8; vWP=wPos.xyz; vCS=cloudShade(vWP)/uCloudB; // cloud shadows are kilometres wide: per vertex is plenty
       vec4 mvPosition=viewMatrix*wPos; gl_Position=projectionMatrix*mvPosition;`);
-    sh.fragmentShader = 'varying vec3 vWP; uniform samplerCube uSky; uniform float uFogD;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>', `
+    sh.fragmentShader = 'varying vec3 vWP; varying float vCS; uniform samplerCube uSky; uniform float uFogD, uSunE; uniform vec3 uSun, uSunCol;\n' + HAZE_GLSL + '\n' + sh.fragmentShader
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      reflectedLight.directDiffuse*=vCS; reflectedLight.directSpecular*=vCS; // cloud shadow (the sun light itself is dimmed by uCloudB for the boat)`)
+      .replace('#include <tonemapping_fragment>', `
       { vec3 fv=vWP-cameraPosition; float fd=length(fv); vec3 fdir=fv/fd;
-        float ff=1.0-exp(-fd*uFogD); vec3 fc=textureCube(uSky,normalize(vec3(fdir.x,max(fdir.y,0.0)*0.6+0.015,fdir.z))).rgb;
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,fc,ff); }
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,hazeCol(fdir),hazeAmt(fd,cameraPosition.y,vWP.y)); }
       #include <tonemapping_fragment>`);
     if (extra) extra(sh);
   };
@@ -194,7 +240,8 @@ function buildOcean(rippleTex, atlasTex) {
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
     vertexShader: `${WAVE_GLSL}
-    uniform vec2 uCenter; uniform vec4 uWhirl; varying vec3 vW; varying vec2 vP;
+    uniform vec2 uCenter; uniform vec4 uWhirl; uniform vec3 uSun; varying vec3 vW; varying vec2 vP; varying float vCS;
+    ${CLOUD_GLSL}
     #include <common>
     #include <logdepthbuf_pars_vertex>
     void main(){
@@ -204,7 +251,7 @@ function buildOcean(rippleTex, atlasTex) {
         float f=uWK[i]*dot(uWD[i],p)+uWP[i]; float c=cos(f);
         d.x+=uWQ[i]*a*uWD[i].x*c; d.z+=uWQ[i]*a*uWD[i].y*c; d.y+=a*sin(f); }
       vec3 w=vec3(p.x+d.x,d.y,p.y+d.z); { float wr=length(p-uWhirl.xy)/uWhirl.z; if(wr<1.0) w.y-=uWhirl.w*pow(1.0-wr,2.5); } vec2 cd=w.xz-cameraPosition.xz; w.y-=dot(cd,cd)*7.848e-8;
-      vW=w; vP=p;
+      vW=w; vP=p; vCS=cloudShade(w);
       gl_Position=projectionMatrix*viewMatrix*vec4(w,1.0);
       #include <logdepthbuf_vertex>
     }`,
@@ -212,7 +259,8 @@ function buildOcean(rippleTex, atlasTex) {
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
-    varying vec3 vW; varying vec2 vP;
+    varying vec3 vW; varying vec2 vP; varying float vCS;
+    ${HAZE_GLSL}
     #include <logdepthbuf_pars_fragment>
     float gust(vec2 p){ return 1.0+uG[0].w*sin(dot(uG[0].xy,p)+uG[0].z)*sin(dot(uG[1].xy,p)+uG[1].z)+uG[2].w*sin(dot(uG[2].xy,p)+uG[2].z); }
     void main(){
@@ -241,31 +289,44 @@ function buildOcean(rippleTex, atlasTex) {
       float F=0.02+0.98*pow(1.0-NdV,5.0);
       vec3 R=reflect(-V,n); R.y=abs(R.y)+0.01;
       vec3 refl=textureCube(uSky,R).rgb;
-      vec3 sunL=uSunCol*uSunE*max(uSun.y,0.0)+uMoonCol*0.02*max(uMoon.y,0.0);
+      float cs=vCS;
+      vec3 sunL=uSunCol*uSunE*max(uSun.y,0.0)*cs+uMoonCol*0.02*max(uMoon.y,0.0);
       vec3 light=uAmb+sunL*0.25;
       vec3 body=uDeep*light;
       float back=pow(max(dot(-V,uSun),0.0),3.0);
-      body+=uSss*uSunCol*uSunE*0.05*clamp(J*3.0+0.2,0.0,1.0)*(0.3+back);
-      float sh=smoothstep(-16.0,-2.0,depth);
+      body+=uSss*uSunCol*uSunE*0.05*cs*clamp(J*3.0+0.2,0.0,1.0)*(0.3+back);
+      float sh=smoothstep(-16.0,-2.0,depth), mid=smoothstep(-32.0,-9.0,depth);
       float ice=0.0; for(int i=0;i<${BERG_SHOW};i++){ float d=length(vP-uBerg[i].xy)/uBerg[i].z; ice=max(ice,(1.0-smoothstep(0.9,1.45,d))*uBerg[i].w); }
-      body=mix(body,uShal*light,sh*0.8);
+      body=mix(body,uShal*light,mid*0.35+sh*0.5); // deep blue, then a long turquoise fade over the shelf
       body=mix(body,uSand*light,smoothstep(-2.5,-0.3,depth)*0.6);
+      float caus=pow(1.0-abs(t1.z-t2.z),9.0)+0.6*pow(1.0-abs(t3.z-t2.z),12.0); // caustics dancing on the sand
+      body+=(uSand*0.4+uShal)*sunL*0.025*caus*smoothstep(-9.0,-1.5,depth)*(1.0-smoothstep(-0.8,0.0,depth));
       body=mix(body,vec3(0.06,0.3,0.34)*light,ice*0.75);
       vec2 wq=vP-uWhirl.xy; float wr=length(wq)/uWhirl.z; float swirl=0.0;
       if(wr<1.3){ float an=atan(wq.y,wq.x); float sp=sin(an*7.0+log(max(wr,0.03))*10.0+uTime*1.7)*0.5+0.5; swirl=smoothstep(0.7,0.97,sp)*(1.0-smoothstep(0.75,1.3,wr))*smoothstep(0.02,0.12,wr); body*=1.0-0.75*(1.0-smoothstep(0.0,0.45,wr)); }
       vec3 col=mix(body,refl,F*mix(1.0,0.75,sh));
       float shin=mix(2200.0,70.0,clamp(dist/3500.0,0.0,1.0))/(1.0+rip*1.5);
       vec3 H=normalize(uSun+V);
-      col+=uSunCol*uSunE*F*(shin+8.0)/25.13*pow(max(dot(n,H),0.0),shin)*step(0.0,uSun.y+0.01);
+      col+=uSunCol*uSunE*cs*F*(shin+8.0)/25.13*pow(max(dot(n,H),0.0),shin)*step(0.0,uSun.y+0.01);
+      { // glitter: tiny facets near the boat catch the sun and wink as the ripples move
+        float gn=1.0-smoothstep(150.0,1400.0,dist);
+        if(gn>0.0&&uSun.y>-0.01&&dot(n,H)>0.93){ // only around the sun's path, so the rest of the sea costs nothing
+          vec2 gq=vP*1.3; vec4 g1=texture2D(uNorm,gq+uR2*2.3), g2=texture2D(uNorm,gq.yx*1.37-uR1*3.1);
+          vec3 ng=normalize(n+vec3(g1.x+g2.x-1.0,0.0,g1.y+g2.y-1.0)*(0.7+0.5*rip));
+          float gs=pow(max(dot(ng,H),0.0),700.0)*smoothstep(0.6,0.72,g1.z*0.5+g2.z*0.5);
+          col+=uSunCol*uSunE*cs*F*gs*gn*${GLITTER}.0; } }
       vec3 Hm=normalize(uMoon+V);
       col+=uMoonCol*0.014*F*(shin+8.0)/25.13*pow(max(dot(n,Hm),0.0),shin);
       float fz=t2.z*0.6+t1.z*0.4;
       float fz2=t3.z*0.55+t1.z*0.45; float foam=smoothstep(0.14,0.4,J)*smoothstep(5.5,10.0,uWind*g)*smoothstep(0.5,0.62,fz2)*smoothstep(0.35,0.6,fz)*0.75;
       foam+=smoothstep(-1.6,-0.2,depth)*(1.0-smoothstep(0.0,0.6,depth))*smoothstep(0.35,0.75,fz+0.25*sin(uTime*0.8+vP.x*0.05+vP.y*0.04));
+      { // surf: lines of foam that roll in over the shallows and fade as they reach the beach
+        float sb=smoothstep(-4.5,-1.2,depth)*(1.0-smoothstep(-0.5,0.2,depth));
+        if(sb>0.0){ float ph=depth*1.9-uTime*0.7+fz2*2.2+0.5*sin(vP.x*0.013+vP.y*0.011);
+          foam+=sb*smoothstep(0.82,0.97,sin(ph)*0.5+0.5)*smoothstep(0.3,0.55,fz)*(0.4+0.6*clamp(uWind/7.0,0.0,1.0)); } }
       foam+=swirl*0.9;
       col=mix(col,light*0.9+sunL*0.15,clamp(foam,0.0,1.0)*0.85);
-      float ff=1.0-exp(-dist*uFogD); vec3 fc=textureCube(uSky,normalize(vec3(-V.x,0.015,-V.z))).rgb;
-      col=mix(col,fc,ff);
+      col=mix(col,hazeCol(normalize(vec3(-V.x,0.0,-V.z))),hazeAmt(dist,uCam.y,vW.y));
       gl_FragColor=vec4(col,1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -438,6 +499,39 @@ function palmGeos() {
   const cr = new THREE.BufferGeometry(); cr.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); cr.setIndex(idx); cr.computeVertexNormals();
   return [tr, cr];
 }
+// baked ambient occlusion on the island grid, once per map: how much of the sky each point sees (8 directions,
+// horizon up to ~300 m), so valleys, gullies and the foot of cliffs darken; woods then shade the ground under them
+function bakeAO(I) {
+  const N = I.N, n1 = N + 1, H = I.H, st = I.st, ao = new Float32Array(n1 * n1).fill(1), R = [1, 2, 4, 7, 12];
+  const D = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  for (let iy = 0; iy <= N; iy++) for (let ix = 0; ix <= N; ix++) {
+    const k = iy * n1 + ix, h = H[k]; if (h < -4) continue;
+    let occ = 0;
+    for (const [dx, dy] of D) {
+      const len = Math.hypot(dx, dy) * st; let m = 0;
+      for (const r of R) { const x = ix + dx * r, y = iy + dy * r; if (x < 0 || y < 0 || x > N || y > N) break; const sl = (H[y * n1 + x] - h) / (r * len); if (sl > m) m = sl; }
+      occ += m / Math.sqrt(1 + m * m);
+    }
+    ao[k] = Math.max(0.45, 1 - 1.1 * occ / 8);
+  }
+  I.ao = ao; I.can = new Float32Array(n1 * n1);
+}
+function aoAt(I, lx, lz) { // bilinear, island-local coords
+  if (!I.ao) return 1;
+  const N = I.N, n1 = N + 1, fx = Math.max(0, Math.min(N - 1e-3, (lx + I.E) / I.st)), fz = Math.max(0, Math.min(N - 1e-3, (lz + I.E) / I.st));
+  const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, k = iz * n1 + ix, A = I.ao;
+  return lerp(lerp(A[k], A[k + 1], tx), lerp(A[k + n1], A[k + n1 + 1], tx), tz);
+}
+function canopyAdd(I, lx, lz, w) { // spread a tree's shade over the four nearest grid points
+  const N = I.N, n1 = N + 1, fx = (lx + I.E) / I.st, fz = (lz + I.E) / I.st, ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz;
+  if (ix < 0 || iz < 0 || ix >= N || iz >= N) return;
+  const k = iz * n1 + ix, C = I.can; C[k] += w * (1 - tx) * (1 - tz); C[k + 1] += w * tx * (1 - tz); C[k + n1] += w * (1 - tx) * tz; C[k + n1 + 1] += w * tx * tz;
+}
+function canopyApply(I, cols) { // ground under woods darker (sun and sky both blocked); folded into I.ao for the near-land tiles
+  const C = I.can, A = I.ao;
+  for (let k = 0; k < C.length; k++) { if (!C[k]) continue; const f = 1 - 0.32 * smooth(0, 1.6, C[k] * 676 / (I.st * I.st)); A[k] *= f; cols[k * 3] *= f; cols[k * 3 + 1] *= f; cols[k * 3 + 2] *= f; }
+  I.can = null;
+}
 function buildIslands(rng) {
   const style = MAP.style, AN = ISL.length, atlas = new Uint8Array(AN * 128 * 128 * 4);
   const terrainMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: style === 'arctic' ? 0.8 : 0.95, metalness: 0 }));
@@ -460,10 +554,11 @@ function buildIslands(rng) {
     for (let k = 0; k < P.count; k++) P.setY(k, I.H[k]);
     g.computeVertexNormals();
     const Nn = g.attributes.normal;
+    bakeAO(I);
     for (let k = 0; k < P.count; k++) {
       const h = I.H[k], x = P.getX(k), z = P.getZ(k);
-      const c = islandColor(style, I, h, Nn.getY(k), x, z);
-      cols[k * 3] = c[0]; cols[k * 3 + 1] = c[1]; cols[k * 3 + 2] = c[2];
+      const c = islandColor(style, I, h, Nn.getY(k), x, z), o = I.ao[k];
+      cols[k * 3] = c[0] * o; cols[k * 3 + 1] = c[1] * o; cols[k * 3 + 2] = c[2] * o;
     }
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
     const ix = g.index.array, keep = [];
@@ -502,7 +597,8 @@ function buildIslands(rng) {
         list.forEach(([x, h, z], k) => {
           const H = lerp(size[sp][0], size[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(wide[sp][0], wide[sp][1], rng());
           q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W * (0.9 + rng() * 0.2)));
-          const [t0, tr] = tint[sp], t = t0 + rng() * tr, w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+          const [t0, tr] = tint[sp], t = (t0 + rng() * tr) * (0.55 + 0.45 * aoAt(I, x, z)), w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+          canopyAdd(I, x, z, W * W / 60);
         });
         m.frustumCulled = false; grp.add(m);
       }
@@ -523,16 +619,17 @@ function buildIslands(rng) {
         m4.compose(v.set(x, h - 0.3, z), q, sc.set(1, H, 1)); pt.setMatrixAt(k, m4);
         const ox = Math.cos(a) * 1.4, oz = -Math.sin(a) * 1.4, s = 0.8 + rng() * 0.4;
         q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x + ox, h - 0.3 + H, z + oz), q, sc.set(s, s, s)); pc.setMatrixAt(k, m4);
-        const t = rng(); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace); pc.setColorAt(k, col);
+        const t = rng(), o = 0.55 + 0.45 * aoAt(I, x, z); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace).multiplyScalar(o); pc.setColorAt(k, col); canopyAdd(I, x, z, 0.5);
       });
       const tb = new THREE.InstancedMesh(treeGeoOf('broad', ''), treeMat, Math.max(1, bush.length)); tb.count = bush.length;
       bush.forEach(([x, h, z], k) => {
         const H = 8 + rng() * 9, W = H * (1 + rng() * 0.4); q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W)); tb.setMatrixAt(k, m4);
-        const t = 0.75 + rng() * 0.45, w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6));
+        const t = (0.75 + rng() * 0.45) * (0.55 + 0.45 * aoAt(I, x, z)), w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6)); canopyAdd(I, x, z, W * W / 60);
       });
       I.trees = [{ m: tb, sp: 'broad', n: bush.length }];
       [pt, pc, tb].forEach(m => { m.frustumCulled = false; grp.add(m); });
     }
+    canopyApply(I, cols);
     // village
     if (I.village) {
       let best = null;

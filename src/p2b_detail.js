@@ -146,7 +146,9 @@ function* detailTile(I, T) {
     for (let i = 0; i <= MX; i++) {
       const lx = lx0 + i * ss, lz = lz0 + j * ss, h = det[(j + 1) * W + i + 1], wx = I.x + lx, wz = I.z + lz;
       normalAt(i, j, nv); coarseMesh(I, lx, lz, cm);
-      const c = islandColor(style, I, h, nv[1], lx, lz), m = 1 + smooth(0.3, 1.5, h) * (0.13 * vnoise(wx / 3.3, wz / 3.3, sd + 120) + 0.09 * vnoise(wx / 12, wz / 12, sd + 130));
+      const k = (j + 1) * W + i + 1, cav = (det[k - 1] + det[k + 1] + det[k - W] + det[k + W]) * 0.25 - h; // hollows and cracks darker, crests a touch lighter
+      const c = islandColor(style, I, h, nv[1], lx, lz), m = (1 + smooth(0.3, 1.5, h) * (0.13 * vnoise(wx / 3.3, wz / 3.3, sd + 120) + 0.09 * vnoise(wx / 12, wz / 12, sd + 130)))
+        * aoAt(I, lx, lz) * (h > 0.3 ? 1 - 0.42 * smooth(0.02, 0.5, cav) + 0.06 * smooth(0.02, 0.4, -cav) : 1);
       push(lx, h, lz, nv[0], nv[1], nv[2], c[0] * m, c[1] * m, c[2] * m);
     }
     yield;
@@ -227,7 +229,7 @@ function* detailTile(I, T) {
       const G = treeGeoOf(sp, ''), gp = G.attributes.position.array, gn = G.attributes.normal.array, gc = G.attributes.color.array, gi = G.index.array;
       const H = lerp(TREE_SIZE[sp][0], TREE_SIZE[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(TREE_WIDE[sp][0], TREE_WIDE[sp][1], rng());
       q.setFromAxisAngle(p.set(0, 1, 0), rng() * 6.28); m4.compose(p.set(lx, h - 0.3, lz), q, sv.set(W, H, W * (0.9 + rng() * 0.2))); nm.getNormalMatrix(m4);
-      const tt = TREE_TINT[sp][0] + rng() * TREE_TINT[sp][1], w = (rng() - 0.5) * 0.25, tr = TR ? [tt * lerp(0.6, 0.95, w + 0.5), tt * 1.25, tt * 0.6] : [tt * (1 + w), tt, tt * (1 - w * 0.6)], b0 = pos.length / 3;
+      const tt = (TREE_TINT[sp][0] + rng() * TREE_TINT[sp][1]) * (0.55 + 0.45 * aoAt(I, lx, lz)), w = (rng() - 0.5) * 0.25, tr = TR ? [tt * lerp(0.6, 0.95, w + 0.5), tt * 1.25, tt * 0.6] : [tt * (1 + w), tt, tt * (1 - w * 0.6)], b0 = pos.length / 3;
       for (let k = 0; k < gp.length; k += 3) {
         P.set(gp[k], gp[k + 1], gp[k + 2]).applyMatrix4(m4); Nv.set(gn[k], gn[k + 1], gn[k + 2]).applyMatrix3(nm).normalize();
         const r = gc[k] * tr[0], g = gc[k + 1] * tr[1], b = gc[k + 2] * tr[2];

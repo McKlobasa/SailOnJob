@@ -100,10 +100,10 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 .btns button{font-size:13px;padding:6px 11px}
 #wx,#look{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
 #wx[hidden],#look[hidden]{display:none}
-.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
+.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3.two{grid-template-columns:1fr 1fr;margin-top:14px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
-#wxNote,#lookNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
+#wxNote,#lookNote,#optNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
 #wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
 #wx .scale,#look .scale{margin:-4px 0 0}
 #wxReset,#fovReset{width:100%;margin-top:12px;font-size:13px}
@@ -183,6 +183,8 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <label for="fovR">Field of view <span id="lFov"></span></label><input type="range" id="fovR" min="30" max="90" step="1">
     <div class="scale"><span>narrower</span><span>wider</span></div>
     <button id="fovReset">Standard field of view</button>
+    <div class="seg3 two" id="lookOpts"><button id="lifeB">Camera life</button><button id="adaptB">Auto resolution</button></div>
+    <p id="optNote"></p>
   </div>
   <div id="toast"></div>
   <div id="saga"><b></b><span></span></div>

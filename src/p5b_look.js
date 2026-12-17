@@ -4,13 +4,34 @@
 // (still tone-mapped per material, flagged like an XR target so three keeps ACES on), adds a soft
 // diffusion glow, a gentle film grade, vignette and grain; Widescreen adds 2.39:1 bars in landscape.
 const FOV0 = 55;
-const look = { mode: 'natural', fov: FOV0, ok: true, rt: null, ga: null, gb: null, bar: 0, t: 0 };
+const look = { mode: 'natural', fov: FOV0, life: true, adapt: true, ok: true, rt: null, ga: null, gb: null, bar: 0, t: 0 };
 try { Object.assign(look, JSON.parse(localStorage.getItem('openwater.look') || '{}')); } catch (e) { }
 look.ok = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
 if (!look.ok || !['natural', 'cinematic', 'widescreen'].includes(look.mode)) look.mode = 'natural';
 look.fov = Math.min(90, Math.max(30, +look.fov || FOV0));
 camera.fov = look.fov; camera.updateProjectionMatrix();
-function saveLook() { try { localStorage.setItem('openwater.look', JSON.stringify({ mode: look.mode, fov: look.fov })); } catch (e) { } }
+look.life = look.life !== false; look.adapt = look.adapt !== false;
+function saveLook() { try { localStorage.setItem('openwater.look', JSON.stringify({ mode: look.mode, fov: look.fov, life: look.life, adapt: look.adapt })); } catch (e) { } }
+
+// ---------- adaptive resolution: when frames get slow, render fewer pixels (down to 60%) so the effects stay on
+// without stutter; creep back up when there is headroom. If dropping does not speed frames up (a 30 Hz screen, or the
+// CPU is the limit) it is undone and left alone for a minute.
+const RES = { base: renderer.getPixelRatio(), scale: 1, acc: 0, n: 0, wait: 0, good: 0, test: null };
+function setResScale(s) { RES.scale = Math.round(s * 100) / 100; renderer.setPixelRatio(RES.base * RES.scale); }
+function adaptRes(dt) {
+  if (!look.adapt) { if (RES.scale !== 1) setResScale(1); return; }
+  if (!(dt > 0) || dt >= 0.1 || document.hidden) return; // tab switches and hitches don't count
+  RES.acc += dt; RES.n++; RES.wait -= dt;
+  if (RES.acc < 2) return;
+  const avg = RES.acc / RES.n; RES.acc = 0; RES.n = 0;
+  if (RES.test) { // judge the last drop
+    if (avg > RES.test.avg * 0.93) { setResScale(RES.test.scale); RES.wait = 60; } else RES.wait = 6;
+    RES.test = null; RES.good = 0; return;
+  }
+  if (avg > 1 / 45 && RES.scale > 0.6 && RES.wait <= 0) { RES.test = { avg, scale: RES.scale }; setResScale(Math.max(0.6, RES.scale - 0.1)); }
+  else if (avg < 1 / 57 && RES.scale < 1) { if (++RES.good >= 3) { RES.good = 0; setResScale(Math.min(1, RES.scale + 0.05)); RES.wait = 4; } }
+  else RES.good = 0;
+}
 
 const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); postQuad.frustumCulled = false; postScene.add(postQuad);
@@ -111,10 +132,15 @@ function setFov(f) { look.fov = f; camera.fov = f; camera.updateProjectionMatrix
 function toggleLook() { const p = $('look'); p.hidden = !p.hidden; if (!p.hidden) { $('wx').hidden = true; syncLook(); } }
 function syncLook() {
   document.querySelectorAll('#lookSeg button').forEach(b => { b.classList.toggle('on', b.dataset.look === look.mode); b.disabled = !look.ok && b.dataset.look !== 'natural'; });
-  $('lookNote').textContent = { natural: 'The plain picture, exactly as before.', cinematic: 'A soft film grade: gentle glow around bright light, cooler shadows, warmer highlights, a vignette and fine grain.', widescreen: 'The cinematic grade framed at 2.39:1 with black bars (only when the screen is wider than tall).' }[look.mode] + (look.ok ? '' : ' This device cannot show the cinematic looks.');
+  $('lookNote').textContent = { natural: 'The plain picture, no film grade.', cinematic: 'A soft film grade: gentle glow around bright light, cooler shadows, warmer highlights, a vignette and fine grain.', widescreen: 'The cinematic grade framed at 2.39:1 with black bars (only when the screen is wider than tall).' }[look.mode] + (look.ok ? '' : ' This device cannot show the cinematic looks.');
   $('fovR').value = look.fov; $('lFov').textContent = `${look.fov}° · ${fovName(look.fov)}`;
+  $('lifeB').classList.toggle('on', look.life); $('adaptB').classList.toggle('on', look.adapt);
+  $('optNote').textContent = (look.life ? 'Camera life on: the view follows the boat on a soft spring with a slow hand-held drift. ' : 'Camera life off: the view is locked to the boat. ')
+    + (look.adapt ? `Auto resolution on${RES.scale < 1 ? `, drawing at ${Math.round(RES.scale * 100)}% to keep it smooth` : ''}.` : 'Auto resolution off: always full sharpness.');
 }
 document.querySelectorAll('#lookSeg button').forEach(b => b.onclick = () => setLook(b.dataset.look));
 $('fovR').addEventListener('input', () => { lastInput = performance.now(); setFov(+$('fovR').value); });
 $('fovReset').onclick = () => { setFov(FOV0); toast('Field of view back to standard'); };
+$('lifeB').onclick = () => { look.life = !look.life; saveLook(); syncLook(); };
+$('adaptB').onclick = () => { look.adapt = !look.adapt; saveLook(); syncLook(); };
 $('lookClose').onclick = toggleLook; $('bLook').onclick = toggleLook;

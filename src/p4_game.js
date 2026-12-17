@@ -59,7 +59,7 @@ function updateSky(force) {
   const avg = [0, 1, 2].map(c => cs.reduce((a, v) => a + v[c], 0) / cs.length + [0.001, 0.0016, 0.0034][c] * night);
   U.uZen.value.set(...cs[0].map((v, c) => v + [0.001, 0.0016, 0.0034][c] * night));
   U.uAmb.value.set(...avg.map(v => v * 1.1 + 0.0004 * mUp));
-  sunLight.color.setRGB(T[0], T[1], T[2]); sunLight.intensity = U.uSunE.value * vis;
+  sunLight.color.setRGB(T[0], T[1], T[2]); U.uCloudB.value = Math.max(0.05, cloudShadeAt(B.x - O.x, 1, B.z - O.z)); sunLight.intensity = U.uSunE.value * vis * U.uCloudB.value; // cloud shadow on the boat
   moonLight.intensity = 0.0035 * mUp * night;
   const L = lum(avg) + lum(T) * vis * 0.25 * Math.max(s[1], 0) + 0.0006 * mUp;
   const target = Math.min(16, Math.max(0.55, 0.3 * Math.pow(L, -0.62)));
@@ -93,7 +93,8 @@ const wxKey = () => 'openwater.weather.' + MAP_ID;
 function loadWeather() { try { const w = JSON.parse(localStorage.getItem(wxKey()) || 'null'); if (w) Object.assign(weather, w); } catch (e) { } }
 function saveWeather() { try { localStorage.setItem(wxKey(), JSON.stringify(weather)); } catch (e) { } }
 function applyWeather() {
-  skyDome.material.uniforms.uCover.value = lerp(0.82, 0.06, weather.cloud);
+  U.uCover.value = lerp(0.82, 0.06, weather.cloud);
+  U.uCloudK.value = 0.62 * (1 - smooth(0.6, 0.95, weather.cloud)); // patchy cloud shadows; under full overcast the light is already flat
   U.uFogD.value = 1 / (weather.vis * 1000);
 }
 // ---------- world build / teardown
@@ -249,7 +250,8 @@ function physics(dt) {
 // ---------- visuals per frame
 const pose = { y: 0, pitch: 0, roll: 0 };
 const camLook = new THREE.Vector3(), tmpV = new THREE.Vector3(), eye = new THREE.Vector3();
-let camHeading = 0;
+let camHeading = 0, camLookY = 0;
+const camOff = new THREE.Vector3(); camOff.ok = false;
 function rebase() {
   const lx = B.x - O.x, lz = B.z - O.z;
   if (Math.abs(lx) < 1500 && Math.abs(lz) < 1500) return;
@@ -278,7 +280,7 @@ function updateVisuals(dtR) {
   ou.uR2.value.set(fract((O.z + wdx * simT * 0.3 + wdz * simT * 0.2) / 2.1), fract((O.x + wdz * simT * 0.3 - wdx * simT * 0.2) / 2.1));
   ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
   ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
-  const cl = skyDome.material.uniforms.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
+  const cl = U.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
   // boat pose on the waves
   const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
   const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);
@@ -296,16 +298,26 @@ function updateVisuals(dtR) {
   if (opt.view === 'chase') {
     camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);
     const A = camHeading + Math.PI + cam.yaw, cp = Math.cos(cam.pitch);
-    camLook.set(lx, pose.y + BT.cam.h, lz);
-    camera.position.set(lx + Math.sin(A) * cp * cam.dist, pose.y + BT.cam.h + Math.sin(cam.pitch) * cam.dist, lz - Math.cos(A) * cp * cam.dist);
+    // camera life: the offset from the boat follows on a soft spring (the boat's bobbing and turns reach the camera a
+    // moment later, like a camera boat), plus a slow hand-held drift; the boat's own travel is followed exactly
+    tmpV.set(Math.sin(A) * cp * cam.dist, pose.y + BT.cam.h + Math.sin(cam.pitch) * cam.dist, -Math.cos(A) * cp * cam.dist);
+    const camLife = look.life, kc = camLife ? 1 - Math.exp(-dtR * 2.6) : 1;
+    if (!camOff.ok || camOff.distanceTo(tmpV) > cam.dist * 0.8 + 20) camOff.copy(tmpV), camLookY = pose.y; else camOff.lerp(tmpV, kc);
+    camOff.ok = true;
+    camLookY += (pose.y - camLookY) * (camLife ? 1 - Math.exp(-dtR * 3.5) : 1);
+    camLook.set(lx, camLookY + BT.cam.h, lz);
+    camera.position.set(lx + camOff.x, camOff.y, lz + camOff.z);
     const wh = waveH(camera.position.x, camera.position.z);
     camera.position.y = Math.max(camera.position.y, wh + 1.2);
     camera.lookAt(camLook);
+    if (camLife) { const t = simT; camera.rotateY(0.0045 * Math.sin(t * 0.23) + 0.0025 * Math.sin(t * 0.61 + 1.3)); camera.rotateX(0.003 * Math.sin(t * 0.31 + 0.7) + 0.0018 * Math.sin(t * 0.83 + 2.1)); }
   } else {
     boat.updateMatrixWorld(true);
     eye.copy(BT.helmEye); boat.localToWorld(eye); camera.position.copy(eye);
     camera.rotation.order = 'YXZ';
-    camera.rotation.set(cam.hp + pose.pitch * 0.6, -hr + cam.hy, -(B.heel + pose.roll) * 0.55);
+    const t = simT, sw = look.life ? 1 : 0; // a breath of head movement
+    camera.rotation.set(cam.hp + pose.pitch * 0.6 + sw * 0.0025 * Math.sin(t * 0.37 + 0.4), -hr + cam.hy + sw * 0.003 * Math.sin(t * 0.21), -(B.heel + pose.roll) * 0.55);
+    camOff.ok = false;
   }
   U.uCam.value.copy(camera.position);
   ou.uCenter.value.set(camera.position.x, camera.position.z);

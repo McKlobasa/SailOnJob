@@ -100,10 +100,10 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 .btns button{font-size:13px;padding:6px 11px}
 #wx,#look{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
 #wx[hidden],#look[hidden]{display:none}
-.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
+.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3.two{grid-template-columns:1fr 1fr;margin-top:14px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
-#wxNote,#lookNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
+#wxNote,#lookNote,#optNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
 #wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
 #wx .scale,#look .scale{margin:-4px 0 0}
 #wxReset,#fovReset{width:100%;margin-top:12px;font-size:13px}
@@ -183,6 +183,8 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <label for="fovR">Field of view <span id="lFov"></span></label><input type="range" id="fovR" min="30" max="90" step="1">
     <div class="scale"><span>narrower</span><span>wider</span></div>
     <button id="fovReset">Standard field of view</button>
+    <div class="seg3 two" id="lookOpts"><button id="lifeB">Camera life</button><button id="adaptB">Auto resolution</button></div>
+    <p id="optNote"></p>
   </div>
   <div id="toast"></div>
   <div id="saga"><b></b><span></span></div>
@@ -706,27 +708,82 @@ const U = { // shared uniforms
   uCloudSun: { value: new THREE.Vector3() }, uMoon: { value: new THREE.Vector3(0, 1, 0) }, uMoonCol: { value: new THREE.Vector3() },
   uAmb: { value: new THREE.Vector3() }, uZen: { value: new THREE.Vector3() }, uNight: { value: 0 }, uTime: { value: 0 },
   uFogD: { value: 1 / 19000 }, uCam: { value: new THREE.Vector3() }, uSunE: { value: 5 },
+  uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 }, uCloudK: { value: 0.6 }, uCloudB: { value: 1 },
 };
-skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, uniforms: U,
-  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform vec3 uSun; uniform float uNight; varying vec3 vD; ${ATM_GLSL}
-  void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
-    vec3 c=atmosphere(d,normalize(uSun));
-    c*=mix(1.0,0.16,smoothstep(0.0,-0.2,d0.y));
-    c+=vec3(0.0010,0.0016,0.0034)*uNight*(1.3-0.6*d.y);
-    gl_FragColor=vec4(c,1.0); }`,
-})));
+// cloud layer: one fbm field seen from the camera on the dome, reflected by the sea (sky cube) and casting soft
+// shadows (CLOUD_H up, along the sun). Haze: sky-coloured aerial perspective, thinner with height, with a warm glow toward the sun.
+const CLOUD_H = 700, HAZE_H = 420, HAZE_SUN = 0.035, GLITTER = 40;
+const CLOUD_GLSL = `
+uniform vec2 uCloudOff; uniform float uCover, uCloudK, uCloudB;
+float clh(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float cln(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(clh(i),clh(i+vec2(1,0)),f.x),mix(clh(i+vec2(0,1)),clh(i+vec2(1,1)),f.x),f.y); }
+// 1 in sunlight, darker under a cloud: follow the sun ray up to the cloud layer and look that point up as the dome does
+float cloudShade(vec3 wp){
+  if(uCloudK<0.001||uSun.y<-0.02) return 1.0;
+  vec3 cp=wp+uSun/max(uSun.y,0.14)*(${CLOUD_H}.0-wp.y); vec3 d=normalize(cp-cameraPosition);
+  vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff; float t=0.0,a=0.5;
+  for(int i=0;i<3;i++){ t+=a*cln(uv); uv=mat2(1.6,1.2,-1.2,1.6)*uv; a*=0.5; }
+  return 1.0-smoothstep(uCover-0.03,uCover+0.17,(t+0.047)/0.97)*uCloudK*smoothstep(-0.02,0.1,uSun.y); }`;
+const HAZE_GLSL = `
+float hazeAmt(float fd, float yc, float yp){ // aerial perspective; the air thins with height, so hilltops stand clearer
+  float k=1.0/${HAZE_H}.0, dy=(yp-yc)*k, e0=exp(-max(yc,0.0)*k);
+  float fall=abs(dy)>1e-3 ? (e0-exp(-max(yp,0.0)*k))/dy : e0;
+  return 1.0-exp(-fd*uFogD*fall); }
+vec3 hazeCol(vec3 fdir){ vec3 fc=textureCube(uSky,normalize(vec3(fdir.x,max(fdir.y,0.0)*0.6+0.015,fdir.z))).rgb;
+  return fc+uSunCol*uSunE*${HAZE_SUN}*pow(max(dot(fdir,uSun),0.0),8.0); }`;
+// JS twin of cloudShade() at one point (the boat: it dims the sun light, which only the boat uses unpatched)
+const clFr = v => v - Math.floor(v);
+function clH(x, y) { x = clFr(x * 123.34); y = clFr(y * 456.21); const d = x * (x + 45.32) + y * (y + 45.32); return clFr((x + d) * (y + d)); }
+function clN(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+  const a = clH(ix, iy), b = clH(ix + 1, iy), c = clH(ix, iy + 1), d = clH(ix + 1, iy + 1);
+  return a + (b - a) * fx + (c - a + (d - c - b + a) * fx) * fy;
+}
+function cloudShadeAt(x, y, z) {
+  const s = U.uSun.value, K = U.uCloudK.value; if (K < 0.001 || s.y < -0.02) return 1;
+  const c = camera.position, f = (CLOUD_H - y) / Math.max(s.y, 0.14);
+  let dx = x + s.x * f - c.x, dy = y + s.y * f - c.y, dz = z + s.z * f - c.z; const l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l;
+  let u = dx / (dy + 0.07) * 0.75 + U.uCloudOff.value.x, v = dz / (dy + 0.07) * 0.75 + U.uCloudOff.value.y, t = 0, a = 0.5;
+  for (let i = 0; i < 3; i++) { t += a * clN(u, v); const u2 = 1.6 * u - 1.2 * v; v = 1.2 * u + 1.6 * v; u = u2; a *= 0.5; }
+  return 1 - smooth(U.uCover.value - 0.03, U.uCover.value + 0.17, (t + 0.047) / 0.97) * K * smooth(-0.02, 0.1, s.y);
+}
 const NOISE_GLSL = `
 float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
 float fbm2(vec2 p){ float t=0.0,a=0.5; for(int i=0;i<5;i++){ t+=a*n2(p); p=mat2(1.6,1.2,-1.2,1.6)*p; a*=0.5; } return t/0.97; }`;
-const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: Object.assign({ uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 } }, U),
+const SKYCLOUD_GLSL = `
+uniform vec3 uCloudSun,uZen,uMoonCol;
+vec3 skyClouds(vec3 d, vec3 col, float sd, float y0, float y1){ // y0..y1: fade toward the horizon
+  vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff;
+  float n=fbm2(uv);
+  float dens=smoothstep(uCover,uCover+0.22,n);
+  float wisp=smoothstep(0.6,0.88,fbm2(uv*vec2(0.5,2.3)+7.0))*0.55;
+  dens=max(dens,wisp)*smoothstep(y0,y1,d.y);
+  if(dens<=0.0) return col;
+  vec2 tl=normalize(uSun.xz+vec2(1e-4))*0.07;
+  float sh=clamp(1.0-(fbm2(uv+tl)-n)*4.0,0.25,1.3);
+  float ph=pow(max(sd,0.0),6.0);
+  vec3 lit=uCloudSun*(0.9*sh+1.4*ph)*1.5+uZen*1.6+uMoonCol*0.012*sh;
+  lit=mix(lit,col,exp(-d.y*9.0)*0.55);
+  return mix(col,lit,dens*0.93); }`;
+skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: U,
   vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uCloudSun,uMoon,uMoonCol,uZen; uniform float uNight,uTime,uCover; uniform vec2 uCloudOff; varying vec3 vD;
-  ${NOISE_GLSL}
+  fragmentShader: `uniform vec3 uSun; uniform float uNight; varying vec3 vD; ${ATM_GLSL} ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
+  void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
+    vec3 c=atmosphere(d,normalize(uSun));
+    c*=mix(1.0,0.16,smoothstep(0.0,-0.2,d0.y));
+    c+=vec3(0.0010,0.0016,0.0034)*uNight*(1.3-0.6*d.y);
+    if(d0.y>0.03) c=skyClouds(d0,c,dot(d0,uSun),0.03,0.1); // clouds in the cube, so the sea reflects them (kept off the horizon, which the haze uses)
+    gl_FragColor=vec4(c,1.0); }`,
+})));
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: U,
+  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uMoon; uniform float uNight,uTime,uSunE; varying vec3 vD;
+  ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
   float h31(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
   void main(){
     vec3 d=normalize(vD);
@@ -741,19 +798,8 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THRE
     col+=uMoonCol*0.0025*pow(max(md,0.0),300.0);
     float sd=dot(d,uSun);
     col+=uSunCol*(smoothstep(0.999985,0.999993,sd)*90.0+0.25*pow(max(sd,0.0),1600.0));
-    if(d.y>0.0){
-      vec2 uv=d.xz/(d.y+0.07)*0.75+uCloudOff;
-      float n=fbm2(uv);
-      float dens=smoothstep(uCover,uCover+0.22,n);
-      float wisp=smoothstep(0.6,0.88,fbm2(uv*vec2(0.5,2.3)+7.0))*0.55;
-      dens=max(dens,wisp)*smoothstep(0.0,0.07,d.y);
-      vec2 tl=normalize(uSun.xz+vec2(1e-4))*0.07;
-      float sh=clamp(1.0-(fbm2(uv+tl)-n)*4.0,0.25,1.3);
-      float ph=pow(max(sd,0.0),6.0);
-      vec3 lit=uCloudSun*(0.9*sh+1.4*ph)*1.5+uZen*1.6+uMoonCol*0.012*sh;
-      lit=mix(lit,col,exp(-d.y*9.0)*0.55);
-      col=mix(col,lit,dens*0.93);
-    }
+    col+=uSunCol*uSunE*${HAZE_SUN}*pow(max(sd,0.0),8.0)*exp(-max(d.y,0.0)*10.0); // the same warm haze around the sun as on far land
+    if(d.y>0.0) col=skyClouds(d,col,sd,0.0,0.07);
     gl_FragColor=vec4(col,1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -764,18 +810,20 @@ skyDome.frustumCulled = false; skyDome.renderOrder = -10; scene.add(skyDome);
 // ---------- material patch: earth curvature + sky-colored aerial perspective
 function patch(mat, extra) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uSky = U.uSky; sh.uniforms.uFogD = U.uFogD;
-    sh.vertexShader = 'varying vec3 vWP;\n' + sh.vertexShader.replace('#include <project_vertex>', `
+    for (const k of ['uSky', 'uFogD', 'uSun', 'uSunCol', 'uSunE', 'uCloudOff', 'uCover', 'uCloudK', 'uCloudB']) sh.uniforms[k] = U[k];
+    sh.vertexShader = 'varying vec3 vWP; varying float vCS; uniform vec3 uSun;\n' + CLOUD_GLSL + '\n' + sh.vertexShader.replace('#include <project_vertex>', `
       vec4 wPos=vec4(transformed,1.0);
       #ifdef USE_INSTANCING
         wPos=instanceMatrix*wPos;
       #endif
-      wPos=modelMatrix*wPos; vec2 cd=wPos.xz-cameraPosition.xz; wPos.y-=dot(cd,cd)*7.848e-8; vWP=wPos.xyz;
+      wPos=modelMatrix*wPos; vec2 cd=wPos.xz-cameraPosition.xz; wPos.y-=dot(cd,cd)*7.848e-8; vWP=wPos.xyz; vCS=cloudShade(vWP)/uCloudB; // cloud shadows are kilometres wide: per vertex is plenty
       vec4 mvPosition=viewMatrix*wPos; gl_Position=projectionMatrix*mvPosition;`);
-    sh.fragmentShader = 'varying vec3 vWP; uniform samplerCube uSky; uniform float uFogD;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>', `
+    sh.fragmentShader = 'varying vec3 vWP; varying float vCS; uniform samplerCube uSky; uniform float uFogD, uSunE; uniform vec3 uSun, uSunCol;\n' + HAZE_GLSL + '\n' + sh.fragmentShader
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      reflectedLight.directDiffuse*=vCS; reflectedLight.directSpecular*=vCS; // cloud shadow (the sun light itself is dimmed by uCloudB for the boat)`)
+      .replace('#include <tonemapping_fragment>', `
       { vec3 fv=vWP-cameraPosition; float fd=length(fv); vec3 fdir=fv/fd;
-        float ff=1.0-exp(-fd*uFogD); vec3 fc=textureCube(uSky,normalize(vec3(fdir.x,max(fdir.y,0.0)*0.6+0.015,fdir.z))).rgb;
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,fc,ff); }
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,hazeCol(fdir),hazeAmt(fd,cameraPosition.y,vWP.y)); }
       #include <tonemapping_fragment>`);
     if (extra) extra(sh);
   };
@@ -833,7 +881,8 @@ function buildOcean(rippleTex, atlasTex) {
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
     vertexShader: `${WAVE_GLSL}
-    uniform vec2 uCenter; uniform vec4 uWhirl; varying vec3 vW; varying vec2 vP;
+    uniform vec2 uCenter; uniform vec4 uWhirl; uniform vec3 uSun; varying vec3 vW; varying vec2 vP; varying float vCS;
+    ${CLOUD_GLSL}
     #include <common>
     #include <logdepthbuf_pars_vertex>
     void main(){
@@ -843,7 +892,7 @@ function buildOcean(rippleTex, atlasTex) {
         float f=uWK[i]*dot(uWD[i],p)+uWP[i]; float c=cos(f);
         d.x+=uWQ[i]*a*uWD[i].x*c; d.z+=uWQ[i]*a*uWD[i].y*c; d.y+=a*sin(f); }
       vec3 w=vec3(p.x+d.x,d.y,p.y+d.z); { float wr=length(p-uWhirl.xy)/uWhirl.z; if(wr<1.0) w.y-=uWhirl.w*pow(1.0-wr,2.5); } vec2 cd=w.xz-cameraPosition.xz; w.y-=dot(cd,cd)*7.848e-8;
-      vW=w; vP=p;
+      vW=w; vP=p; vCS=cloudShade(w);
       gl_Position=projectionMatrix*viewMatrix*vec4(w,1.0);
       #include <logdepthbuf_vertex>
     }`,
@@ -851,7 +900,8 @@ function buildOcean(rippleTex, atlasTex) {
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
-    varying vec3 vW; varying vec2 vP;
+    varying vec3 vW; varying vec2 vP; varying float vCS;
+    ${HAZE_GLSL}
     #include <logdepthbuf_pars_fragment>
     float gust(vec2 p){ return 1.0+uG[0].w*sin(dot(uG[0].xy,p)+uG[0].z)*sin(dot(uG[1].xy,p)+uG[1].z)+uG[2].w*sin(dot(uG[2].xy,p)+uG[2].z); }
     void main(){
@@ -880,31 +930,44 @@ function buildOcean(rippleTex, atlasTex) {
       float F=0.02+0.98*pow(1.0-NdV,5.0);
       vec3 R=reflect(-V,n); R.y=abs(R.y)+0.01;
       vec3 refl=textureCube(uSky,R).rgb;
-      vec3 sunL=uSunCol*uSunE*max(uSun.y,0.0)+uMoonCol*0.02*max(uMoon.y,0.0);
+      float cs=vCS;
+      vec3 sunL=uSunCol*uSunE*max(uSun.y,0.0)*cs+uMoonCol*0.02*max(uMoon.y,0.0);
       vec3 light=uAmb+sunL*0.25;
       vec3 body=uDeep*light;
       float back=pow(max(dot(-V,uSun),0.0),3.0);
-      body+=uSss*uSunCol*uSunE*0.05*clamp(J*3.0+0.2,0.0,1.0)*(0.3+back);
-      float sh=smoothstep(-16.0,-2.0,depth);
+      body+=uSss*uSunCol*uSunE*0.05*cs*clamp(J*3.0+0.2,0.0,1.0)*(0.3+back);
+      float sh=smoothstep(-16.0,-2.0,depth), mid=smoothstep(-32.0,-9.0,depth);
       float ice=0.0; for(int i=0;i<${BERG_SHOW};i++){ float d=length(vP-uBerg[i].xy)/uBerg[i].z; ice=max(ice,(1.0-smoothstep(0.9,1.45,d))*uBerg[i].w); }
-      body=mix(body,uShal*light,sh*0.8);
+      body=mix(body,uShal*light,mid*0.35+sh*0.5); // deep blue, then a long turquoise fade over the shelf
       body=mix(body,uSand*light,smoothstep(-2.5,-0.3,depth)*0.6);
+      float caus=pow(1.0-abs(t1.z-t2.z),9.0)+0.6*pow(1.0-abs(t3.z-t2.z),12.0); // caustics dancing on the sand
+      body+=(uSand*0.4+uShal)*sunL*0.025*caus*smoothstep(-9.0,-1.5,depth)*(1.0-smoothstep(-0.8,0.0,depth));
       body=mix(body,vec3(0.06,0.3,0.34)*light,ice*0.75);
       vec2 wq=vP-uWhirl.xy; float wr=length(wq)/uWhirl.z; float swirl=0.0;
       if(wr<1.3){ float an=atan(wq.y,wq.x); float sp=sin(an*7.0+log(max(wr,0.03))*10.0+uTime*1.7)*0.5+0.5; swirl=smoothstep(0.7,0.97,sp)*(1.0-smoothstep(0.75,1.3,wr))*smoothstep(0.02,0.12,wr); body*=1.0-0.75*(1.0-smoothstep(0.0,0.45,wr)); }
       vec3 col=mix(body,refl,F*mix(1.0,0.75,sh));
       float shin=mix(2200.0,70.0,clamp(dist/3500.0,0.0,1.0))/(1.0+rip*1.5);
       vec3 H=normalize(uSun+V);
-      col+=uSunCol*uSunE*F*(shin+8.0)/25.13*pow(max(dot(n,H),0.0),shin)*step(0.0,uSun.y+0.01);
+      col+=uSunCol*uSunE*cs*F*(shin+8.0)/25.13*pow(max(dot(n,H),0.0),shin)*step(0.0,uSun.y+0.01);
+      { // glitter: tiny facets near the boat catch the sun and wink as the ripples move
+        float gn=1.0-smoothstep(150.0,1400.0,dist);
+        if(gn>0.0&&uSun.y>-0.01&&dot(n,H)>0.93){ // only around the sun's path, so the rest of the sea costs nothing
+          vec2 gq=vP*1.3; vec4 g1=texture2D(uNorm,gq+uR2*2.3), g2=texture2D(uNorm,gq.yx*1.37-uR1*3.1);
+          vec3 ng=normalize(n+vec3(g1.x+g2.x-1.0,0.0,g1.y+g2.y-1.0)*(0.7+0.5*rip));
+          float gs=pow(max(dot(ng,H),0.0),700.0)*smoothstep(0.6,0.72,g1.z*0.5+g2.z*0.5);
+          col+=uSunCol*uSunE*cs*F*gs*gn*${GLITTER}.0; } }
       vec3 Hm=normalize(uMoon+V);
       col+=uMoonCol*0.014*F*(shin+8.0)/25.13*pow(max(dot(n,Hm),0.0),shin);
       float fz=t2.z*0.6+t1.z*0.4;
       float fz2=t3.z*0.55+t1.z*0.45; float foam=smoothstep(0.14,0.4,J)*smoothstep(5.5,10.0,uWind*g)*smoothstep(0.5,0.62,fz2)*smoothstep(0.35,0.6,fz)*0.75;
       foam+=smoothstep(-1.6,-0.2,depth)*(1.0-smoothstep(0.0,0.6,depth))*smoothstep(0.35,0.75,fz+0.25*sin(uTime*0.8+vP.x*0.05+vP.y*0.04));
+      { // surf: lines of foam that roll in over the shallows and fade as they reach the beach
+        float sb=smoothstep(-4.5,-1.2,depth)*(1.0-smoothstep(-0.5,0.2,depth));
+        if(sb>0.0){ float ph=depth*1.9-uTime*0.7+fz2*2.2+0.5*sin(vP.x*0.013+vP.y*0.011);
+          foam+=sb*smoothstep(0.82,0.97,sin(ph)*0.5+0.5)*smoothstep(0.3,0.55,fz)*(0.4+0.6*clamp(uWind/7.0,0.0,1.0)); } }
       foam+=swirl*0.9;
       col=mix(col,light*0.9+sunL*0.15,clamp(foam,0.0,1.0)*0.85);
-      float ff=1.0-exp(-dist*uFogD); vec3 fc=textureCube(uSky,normalize(vec3(-V.x,0.015,-V.z))).rgb;
-      col=mix(col,fc,ff);
+      col=mix(col,hazeCol(normalize(vec3(-V.x,0.0,-V.z))),hazeAmt(dist,uCam.y,vW.y));
       gl_FragColor=vec4(col,1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -1077,6 +1140,39 @@ function palmGeos() {
   const cr = new THREE.BufferGeometry(); cr.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); cr.setIndex(idx); cr.computeVertexNormals();
   return [tr, cr];
 }
+// baked ambient occlusion on the island grid, once per map: how much of the sky each point sees (8 directions,
+// horizon up to ~300 m), so valleys, gullies and the foot of cliffs darken; woods then shade the ground under them
+function bakeAO(I) {
+  const N = I.N, n1 = N + 1, H = I.H, st = I.st, ao = new Float32Array(n1 * n1).fill(1), R = [1, 2, 4, 7, 12];
+  const D = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  for (let iy = 0; iy <= N; iy++) for (let ix = 0; ix <= N; ix++) {
+    const k = iy * n1 + ix, h = H[k]; if (h < -4) continue;
+    let occ = 0;
+    for (const [dx, dy] of D) {
+      const len = Math.hypot(dx, dy) * st; let m = 0;
+      for (const r of R) { const x = ix + dx * r, y = iy + dy * r; if (x < 0 || y < 0 || x > N || y > N) break; const sl = (H[y * n1 + x] - h) / (r * len); if (sl > m) m = sl; }
+      occ += m / Math.sqrt(1 + m * m);
+    }
+    ao[k] = Math.max(0.45, 1 - 1.1 * occ / 8);
+  }
+  I.ao = ao; I.can = new Float32Array(n1 * n1);
+}
+function aoAt(I, lx, lz) { // bilinear, island-local coords
+  if (!I.ao) return 1;
+  const N = I.N, n1 = N + 1, fx = Math.max(0, Math.min(N - 1e-3, (lx + I.E) / I.st)), fz = Math.max(0, Math.min(N - 1e-3, (lz + I.E) / I.st));
+  const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, k = iz * n1 + ix, A = I.ao;
+  return lerp(lerp(A[k], A[k + 1], tx), lerp(A[k + n1], A[k + n1 + 1], tx), tz);
+}
+function canopyAdd(I, lx, lz, w) { // spread a tree's shade over the four nearest grid points
+  const N = I.N, n1 = N + 1, fx = (lx + I.E) / I.st, fz = (lz + I.E) / I.st, ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz;
+  if (ix < 0 || iz < 0 || ix >= N || iz >= N) return;
+  const k = iz * n1 + ix, C = I.can; C[k] += w * (1 - tx) * (1 - tz); C[k + 1] += w * tx * (1 - tz); C[k + n1] += w * (1 - tx) * tz; C[k + n1 + 1] += w * tx * tz;
+}
+function canopyApply(I, cols) { // ground under woods darker (sun and sky both blocked); folded into I.ao for the near-land tiles
+  const C = I.can, A = I.ao;
+  for (let k = 0; k < C.length; k++) { if (!C[k]) continue; const f = 1 - 0.32 * smooth(0, 1.6, C[k] * 676 / (I.st * I.st)); A[k] *= f; cols[k * 3] *= f; cols[k * 3 + 1] *= f; cols[k * 3 + 2] *= f; }
+  I.can = null;
+}
 function buildIslands(rng) {
   const style = MAP.style, AN = ISL.length, atlas = new Uint8Array(AN * 128 * 128 * 4);
   const terrainMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: style === 'arctic' ? 0.8 : 0.95, metalness: 0 }));
@@ -1099,10 +1195,11 @@ function buildIslands(rng) {
     for (let k = 0; k < P.count; k++) P.setY(k, I.H[k]);
     g.computeVertexNormals();
     const Nn = g.attributes.normal;
+    bakeAO(I);
     for (let k = 0; k < P.count; k++) {
       const h = I.H[k], x = P.getX(k), z = P.getZ(k);
-      const c = islandColor(style, I, h, Nn.getY(k), x, z);
-      cols[k * 3] = c[0]; cols[k * 3 + 1] = c[1]; cols[k * 3 + 2] = c[2];
+      const c = islandColor(style, I, h, Nn.getY(k), x, z), o = I.ao[k];
+      cols[k * 3] = c[0] * o; cols[k * 3 + 1] = c[1] * o; cols[k * 3 + 2] = c[2] * o;
     }
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
     const ix = g.index.array, keep = [];
@@ -1141,7 +1238,8 @@ function buildIslands(rng) {
         list.forEach(([x, h, z], k) => {
           const H = lerp(size[sp][0], size[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(wide[sp][0], wide[sp][1], rng());
           q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W * (0.9 + rng() * 0.2)));
-          const [t0, tr] = tint[sp], t = t0 + rng() * tr, w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+          const [t0, tr] = tint[sp], t = (t0 + rng() * tr) * (0.55 + 0.45 * aoAt(I, x, z)), w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+          canopyAdd(I, x, z, W * W / 60);
         });
         m.frustumCulled = false; grp.add(m);
       }
@@ -1162,16 +1260,17 @@ function buildIslands(rng) {
         m4.compose(v.set(x, h - 0.3, z), q, sc.set(1, H, 1)); pt.setMatrixAt(k, m4);
         const ox = Math.cos(a) * 1.4, oz = -Math.sin(a) * 1.4, s = 0.8 + rng() * 0.4;
         q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x + ox, h - 0.3 + H, z + oz), q, sc.set(s, s, s)); pc.setMatrixAt(k, m4);
-        const t = rng(); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace); pc.setColorAt(k, col);
+        const t = rng(), o = 0.55 + 0.45 * aoAt(I, x, z); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace).multiplyScalar(o); pc.setColorAt(k, col); canopyAdd(I, x, z, 0.5);
       });
       const tb = new THREE.InstancedMesh(treeGeoOf('broad', ''), treeMat, Math.max(1, bush.length)); tb.count = bush.length;
       bush.forEach(([x, h, z], k) => {
         const H = 8 + rng() * 9, W = H * (1 + rng() * 0.4); q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W)); tb.setMatrixAt(k, m4);
-        const t = 0.75 + rng() * 0.45, w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6));
+        const t = (0.75 + rng() * 0.45) * (0.55 + 0.45 * aoAt(I, x, z)), w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6)); canopyAdd(I, x, z, W * W / 60);
       });
       I.trees = [{ m: tb, sp: 'broad', n: bush.length }];
       [pt, pc, tb].forEach(m => { m.frustumCulled = false; grp.add(m); });
     }
+    canopyApply(I, cols);
     // village
     if (I.village) {
       let best = null;
@@ -1476,7 +1575,9 @@ function* detailTile(I, T) {
     for (let i = 0; i <= MX; i++) {
       const lx = lx0 + i * ss, lz = lz0 + j * ss, h = det[(j + 1) * W + i + 1], wx = I.x + lx, wz = I.z + lz;
       normalAt(i, j, nv); coarseMesh(I, lx, lz, cm);
-      const c = islandColor(style, I, h, nv[1], lx, lz), m = 1 + smooth(0.3, 1.5, h) * (0.13 * vnoise(wx / 3.3, wz / 3.3, sd + 120) + 0.09 * vnoise(wx / 12, wz / 12, sd + 130));
+      const k = (j + 1) * W + i + 1, cav = (det[k - 1] + det[k + 1] + det[k - W] + det[k + W]) * 0.25 - h; // hollows and cracks darker, crests a touch lighter
+      const c = islandColor(style, I, h, nv[1], lx, lz), m = (1 + smooth(0.3, 1.5, h) * (0.13 * vnoise(wx / 3.3, wz / 3.3, sd + 120) + 0.09 * vnoise(wx / 12, wz / 12, sd + 130)))
+        * aoAt(I, lx, lz) * (h > 0.3 ? 1 - 0.42 * smooth(0.02, 0.5, cav) + 0.06 * smooth(0.02, 0.4, -cav) : 1);
       push(lx, h, lz, nv[0], nv[1], nv[2], c[0] * m, c[1] * m, c[2] * m);
     }
     yield;
@@ -1557,7 +1658,7 @@ function* detailTile(I, T) {
       const G = treeGeoOf(sp, ''), gp = G.attributes.position.array, gn = G.attributes.normal.array, gc = G.attributes.color.array, gi = G.index.array;
       const H = lerp(TREE_SIZE[sp][0], TREE_SIZE[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(TREE_WIDE[sp][0], TREE_WIDE[sp][1], rng());
       q.setFromAxisAngle(p.set(0, 1, 0), rng() * 6.28); m4.compose(p.set(lx, h - 0.3, lz), q, sv.set(W, H, W * (0.9 + rng() * 0.2))); nm.getNormalMatrix(m4);
-      const tt = TREE_TINT[sp][0] + rng() * TREE_TINT[sp][1], w = (rng() - 0.5) * 0.25, tr = TR ? [tt * lerp(0.6, 0.95, w + 0.5), tt * 1.25, tt * 0.6] : [tt * (1 + w), tt, tt * (1 - w * 0.6)], b0 = pos.length / 3;
+      const tt = (TREE_TINT[sp][0] + rng() * TREE_TINT[sp][1]) * (0.55 + 0.45 * aoAt(I, lx, lz)), w = (rng() - 0.5) * 0.25, tr = TR ? [tt * lerp(0.6, 0.95, w + 0.5), tt * 1.25, tt * 0.6] : [tt * (1 + w), tt, tt * (1 - w * 0.6)], b0 = pos.length / 3;
       for (let k = 0; k < gp.length; k += 3) {
         P.set(gp[k], gp[k + 1], gp[k + 2]).applyMatrix4(m4); Nv.set(gn[k], gn[k + 1], gn[k + 2]).applyMatrix3(nm).normalize();
         const r = gc[k] * tr[0], g = gc[k + 1] * tr[1], b = gc[k + 2] * tr[2];
@@ -3778,7 +3879,7 @@ function updateSky(force) {
   const avg = [0, 1, 2].map(c => cs.reduce((a, v) => a + v[c], 0) / cs.length + [0.001, 0.0016, 0.0034][c] * night);
   U.uZen.value.set(...cs[0].map((v, c) => v + [0.001, 0.0016, 0.0034][c] * night));
   U.uAmb.value.set(...avg.map(v => v * 1.1 + 0.0004 * mUp));
-  sunLight.color.setRGB(T[0], T[1], T[2]); sunLight.intensity = U.uSunE.value * vis;
+  sunLight.color.setRGB(T[0], T[1], T[2]); U.uCloudB.value = Math.max(0.05, cloudShadeAt(B.x - O.x, 1, B.z - O.z)); sunLight.intensity = U.uSunE.value * vis * U.uCloudB.value; // cloud shadow on the boat
   moonLight.intensity = 0.0035 * mUp * night;
   const L = lum(avg) + lum(T) * vis * 0.25 * Math.max(s[1], 0) + 0.0006 * mUp;
   const target = Math.min(16, Math.max(0.55, 0.3 * Math.pow(L, -0.62)));
@@ -3812,7 +3913,8 @@ const wxKey = () => 'openwater.weather.' + MAP_ID;
 function loadWeather() { try { const w = JSON.parse(localStorage.getItem(wxKey()) || 'null'); if (w) Object.assign(weather, w); } catch (e) { } }
 function saveWeather() { try { localStorage.setItem(wxKey(), JSON.stringify(weather)); } catch (e) { } }
 function applyWeather() {
-  skyDome.material.uniforms.uCover.value = lerp(0.82, 0.06, weather.cloud);
+  U.uCover.value = lerp(0.82, 0.06, weather.cloud);
+  U.uCloudK.value = 0.62 * (1 - smooth(0.6, 0.95, weather.cloud)); // patchy cloud shadows; under full overcast the light is already flat
   U.uFogD.value = 1 / (weather.vis * 1000);
 }
 // ---------- world build / teardown
@@ -3968,7 +4070,8 @@ function physics(dt) {
 // ---------- visuals per frame
 const pose = { y: 0, pitch: 0, roll: 0 };
 const camLook = new THREE.Vector3(), tmpV = new THREE.Vector3(), eye = new THREE.Vector3();
-let camHeading = 0;
+let camHeading = 0, camLookY = 0;
+const camOff = new THREE.Vector3(); camOff.ok = false;
 function rebase() {
   const lx = B.x - O.x, lz = B.z - O.z;
   if (Math.abs(lx) < 1500 && Math.abs(lz) < 1500) return;
@@ -3997,7 +4100,7 @@ function updateVisuals(dtR) {
   ou.uR2.value.set(fract((O.z + wdx * simT * 0.3 + wdz * simT * 0.2) / 2.1), fract((O.x + wdz * simT * 0.3 - wdx * simT * 0.2) / 2.1));
   ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
   ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
-  const cl = skyDome.material.uniforms.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
+  const cl = U.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
   // boat pose on the waves
   const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
   const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);
@@ -4015,16 +4118,26 @@ function updateVisuals(dtR) {
   if (opt.view === 'chase') {
     camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);
     const A = camHeading + Math.PI + cam.yaw, cp = Math.cos(cam.pitch);
-    camLook.set(lx, pose.y + BT.cam.h, lz);
-    camera.position.set(lx + Math.sin(A) * cp * cam.dist, pose.y + BT.cam.h + Math.sin(cam.pitch) * cam.dist, lz - Math.cos(A) * cp * cam.dist);
+    // camera life: the offset from the boat follows on a soft spring (the boat's bobbing and turns reach the camera a
+    // moment later, like a camera boat), plus a slow hand-held drift; the boat's own travel is followed exactly
+    tmpV.set(Math.sin(A) * cp * cam.dist, pose.y + BT.cam.h + Math.sin(cam.pitch) * cam.dist, -Math.cos(A) * cp * cam.dist);
+    const camLife = look.life, kc = camLife ? 1 - Math.exp(-dtR * 2.6) : 1;
+    if (!camOff.ok || camOff.distanceTo(tmpV) > cam.dist * 0.8 + 20) camOff.copy(tmpV), camLookY = pose.y; else camOff.lerp(tmpV, kc);
+    camOff.ok = true;
+    camLookY += (pose.y - camLookY) * (camLife ? 1 - Math.exp(-dtR * 3.5) : 1);
+    camLook.set(lx, camLookY + BT.cam.h, lz);
+    camera.position.set(lx + camOff.x, camOff.y, lz + camOff.z);
     const wh = waveH(camera.position.x, camera.position.z);
     camera.position.y = Math.max(camera.position.y, wh + 1.2);
     camera.lookAt(camLook);
+    if (camLife) { const t = simT; camera.rotateY(0.0045 * Math.sin(t * 0.23) + 0.0025 * Math.sin(t * 0.61 + 1.3)); camera.rotateX(0.003 * Math.sin(t * 0.31 + 0.7) + 0.0018 * Math.sin(t * 0.83 + 2.1)); }
   } else {
     boat.updateMatrixWorld(true);
     eye.copy(BT.helmEye); boat.localToWorld(eye); camera.position.copy(eye);
     camera.rotation.order = 'YXZ';
-    camera.rotation.set(cam.hp + pose.pitch * 0.6, -hr + cam.hy, -(B.heel + pose.roll) * 0.55);
+    const t = simT, sw = look.life ? 1 : 0; // a breath of head movement
+    camera.rotation.set(cam.hp + pose.pitch * 0.6 + sw * 0.0025 * Math.sin(t * 0.37 + 0.4), -hr + cam.hy + sw * 0.003 * Math.sin(t * 0.21), -(B.heel + pose.roll) * 0.55);
+    camOff.ok = false;
   }
   U.uCam.value.copy(camera.position);
   ou.uCenter.value.set(camera.position.x, camera.position.z);
@@ -4041,13 +4154,34 @@ function updateVisuals(dtR) {
 // (still tone-mapped per material, flagged like an XR target so three keeps ACES on), adds a soft
 // diffusion glow, a gentle film grade, vignette and grain; Widescreen adds 2.39:1 bars in landscape.
 const FOV0 = 55;
-const look = { mode: 'natural', fov: FOV0, ok: true, rt: null, ga: null, gb: null, bar: 0, t: 0 };
+const look = { mode: 'natural', fov: FOV0, life: true, adapt: true, ok: true, rt: null, ga: null, gb: null, bar: 0, t: 0 };
 try { Object.assign(look, JSON.parse(localStorage.getItem('openwater.look') || '{}')); } catch (e) { }
 look.ok = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
 if (!look.ok || !['natural', 'cinematic', 'widescreen'].includes(look.mode)) look.mode = 'natural';
 look.fov = Math.min(90, Math.max(30, +look.fov || FOV0));
 camera.fov = look.fov; camera.updateProjectionMatrix();
-function saveLook() { try { localStorage.setItem('openwater.look', JSON.stringify({ mode: look.mode, fov: look.fov })); } catch (e) { } }
+look.life = look.life !== false; look.adapt = look.adapt !== false;
+function saveLook() { try { localStorage.setItem('openwater.look', JSON.stringify({ mode: look.mode, fov: look.fov, life: look.life, adapt: look.adapt })); } catch (e) { } }
+
+// ---------- adaptive resolution: when frames get slow, render fewer pixels (down to 60%) so the effects stay on
+// without stutter; creep back up when there is headroom. If dropping does not speed frames up (a 30 Hz screen, or the
+// CPU is the limit) it is undone and left alone for a minute.
+const RES = { base: renderer.getPixelRatio(), scale: 1, acc: 0, n: 0, wait: 0, good: 0, test: null };
+function setResScale(s) { RES.scale = Math.round(s * 100) / 100; renderer.setPixelRatio(RES.base * RES.scale); }
+function adaptRes(dt) {
+  if (!look.adapt) { if (RES.scale !== 1) setResScale(1); return; }
+  if (!(dt > 0) || dt >= 0.1 || document.hidden) return; // tab switches and hitches don't count
+  RES.acc += dt; RES.n++; RES.wait -= dt;
+  if (RES.acc < 2) return;
+  const avg = RES.acc / RES.n; RES.acc = 0; RES.n = 0;
+  if (RES.test) { // judge the last drop
+    if (avg > RES.test.avg * 0.93) { setResScale(RES.test.scale); RES.wait = 60; } else RES.wait = 6;
+    RES.test = null; RES.good = 0; return;
+  }
+  if (avg > 1 / 45 && RES.scale > 0.6 && RES.wait <= 0) { RES.test = { avg, scale: RES.scale }; setResScale(Math.max(0.6, RES.scale - 0.1)); }
+  else if (avg < 1 / 57 && RES.scale < 1) { if (++RES.good >= 3) { RES.good = 0; setResScale(Math.min(1, RES.scale + 0.05)); RES.wait = 4; } }
+  else RES.good = 0;
+}
 
 const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); postQuad.frustumCulled = false; postScene.add(postQuad);
@@ -4148,12 +4282,17 @@ function setFov(f) { look.fov = f; camera.fov = f; camera.updateProjectionMatrix
 function toggleLook() { const p = $('look'); p.hidden = !p.hidden; if (!p.hidden) { $('wx').hidden = true; syncLook(); } }
 function syncLook() {
   document.querySelectorAll('#lookSeg button').forEach(b => { b.classList.toggle('on', b.dataset.look === look.mode); b.disabled = !look.ok && b.dataset.look !== 'natural'; });
-  $('lookNote').textContent = { natural: 'The plain picture, exactly as before.', cinematic: 'A soft film grade: gentle glow around bright light, cooler shadows, warmer highlights, a vignette and fine grain.', widescreen: 'The cinematic grade framed at 2.39:1 with black bars (only when the screen is wider than tall).' }[look.mode] + (look.ok ? '' : ' This device cannot show the cinematic looks.');
+  $('lookNote').textContent = { natural: 'The plain picture, no film grade.', cinematic: 'A soft film grade: gentle glow around bright light, cooler shadows, warmer highlights, a vignette and fine grain.', widescreen: 'The cinematic grade framed at 2.39:1 with black bars (only when the screen is wider than tall).' }[look.mode] + (look.ok ? '' : ' This device cannot show the cinematic looks.');
   $('fovR').value = look.fov; $('lFov').textContent = `${look.fov}° · ${fovName(look.fov)}`;
+  $('lifeB').classList.toggle('on', look.life); $('adaptB').classList.toggle('on', look.adapt);
+  $('optNote').textContent = (look.life ? 'Camera life on: the view follows the boat on a soft spring with a slow hand-held drift. ' : 'Camera life off: the view is locked to the boat. ')
+    + (look.adapt ? `Auto resolution on${RES.scale < 1 ? `, drawing at ${Math.round(RES.scale * 100)}% to keep it smooth` : ''}.` : 'Auto resolution off: always full sharpness.');
 }
 document.querySelectorAll('#lookSeg button').forEach(b => b.onclick = () => setLook(b.dataset.look));
 $('fovR').addEventListener('input', () => { lastInput = performance.now(); setFov(+$('fovR').value); });
 $('fovReset').onclick = () => { setFov(FOV0); toast('Field of view back to standard'); };
+$('lifeB').onclick = () => { look.life = !look.life; saveLook(); syncLook(); };
+$('adaptB').onclick = () => { look.adapt = !look.adapt; saveLook(); syncLook(); };
 $('lookClose').onclick = toggleLook; $('bLook').onclick = toggleLook;
 // ---------- HUD
 let toastTimer = 0;
@@ -4478,7 +4617,7 @@ function loop(now) {
   updateMonsters(running ? dtR * voyage : dtR);
   updateHud(dtR); updateAudio(dtR);
   if (!$('chart').hidden && Math.floor(now / 500) !== Math.floor((now - dtR * 1000) / 500)) drawChart();
-  present(dtR);
+  present(dtR); adaptRes(dtR);
   requestAnimationFrame(loop);
 }
 function begin(cont) {
@@ -4557,7 +4696,7 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer };
+window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer, U, RES, adaptRes };
 init();
 // ---------- wildlife: birds, dolphins, whales, fish, turtles, seals (spawned around the boat)
 const LIFE = {
