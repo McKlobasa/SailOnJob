@@ -151,6 +151,7 @@ let rudderHold = false, lastInput = performance.now();
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
   const k = e.key.toLowerCase(); lastInput = performance.now();
+  if (k === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) { toggleFull(); return; }
   if (!started) { if (k === 'enter' || k === ' ') { $('go').click(); e.preventDefault(); } return; }
   keys[k] = true;
   if (['arrowleft', 'arrowright', 'a', 'd'].includes(k)) rudderHold = false;

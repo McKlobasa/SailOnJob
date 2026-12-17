@@ -119,6 +119,7 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 #stL{left:10px}#stR{right:10px}
 #bShow{position:fixed;top:10px;right:10px;z-index:11;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);opacity:.75;font-size:13px}
 #bShow[hidden]{display:none}
+#bFull[hidden]{display:none}
 @media (max-width:760px),(max-height:520px){
   .mob{display:inline-flex}.lg{display:none}.sm{display:inline}kbd{display:none}
   .steer{display:grid}
@@ -146,7 +147,7 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 <div id="hud" class="off">
   <div class="panel" id="tl"><div id="clock">04:39</div><div id="where"></div></div>
   <div class="panel" id="tr"><button id="bMenu" class="mob">Menu</button><div id="trMore">
-    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
+    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bFull">Fullscreen<kbd>F</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
     <div class="seg" id="voy">Time<button data-v="1">1×</button><button data-v="2">2×</button><button data-v="4">4×</button><button data-v="8">8×</button></div>
     <div class="seg" id="day">Day pace<button data-d="1">real</button><button data-d="10">10×</button><button data-d="30">30×</button></div>
   </div></div>

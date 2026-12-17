@@ -1,6 +1,6 @@
 // ---------- HUD
 let toastTimer = 0;
-function toast(s) { const t = $('toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3400); }
+function toast(s, ms = 3400) { const t = $('toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
 function syncButtons() {
   $('bHelm').classList.toggle('on', opt.helm); $('bTrim').classList.toggle('on', opt.autoTrim);
   $('bView').classList.toggle('on', opt.view === 'helm'); $('bSound').classList.toggle('on', opt.sound);
@@ -362,6 +362,30 @@ document.querySelectorAll('#maps button').forEach(b => { b.querySelector('b').te
 $('boats').innerHTML = Object.keys(BOAT_INFO).map(k => `<button data-boat="${k}"><b></b><span></span></button>`).join('');
 document.querySelectorAll('#boats button').forEach(b => { b.querySelector('b').textContent = BOAT_INFO[b.dataset.boat].name; b.querySelector('span').textContent = BOAT_INFO[b.dataset.boat].short; b.onclick = () => { if (b.dataset.boat !== BOAT_ID) { selectBoatModel(b.dataset.boat); syncIntro(); } }; });
 $('bMaps').onclick = openMaps;
+
+// ---------- fullscreen (F). iPhone Safari has no Fullscreen API: there the button explains Add to Home Screen instead,
+// and inside the installed app (already full screen) it is hidden.
+const FS = {
+  api: !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen),
+  el: () => document.fullscreenElement || document.webkitFullscreenElement || null,
+  home: () => navigator.standalone === true || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches,
+};
+function syncFull() {
+  const on = !!FS.el(), b = $('bFull');
+  b.hidden = !FS.api ? FS.home() : (!on && matchMedia('(display-mode: fullscreen)').matches);
+  b.classList.toggle('on', on); b.firstChild.textContent = on ? 'Exit fullscreen' : 'Fullscreen';
+}
+function toggleFull() {
+  lastInput = performance.now();
+  if (!FS.api) { if (!FS.home()) toast('For full screen, tap Share, then Add to Home Screen', 6000); return; }
+  const d = document, de = d.documentElement;
+  const p = FS.el() ? (d.exitFullscreen || d.webkitExitFullscreen).call(d)
+    : (de.requestFullscreen ? de.requestFullscreen({ navigationUI: 'hide' }) : de.webkitRequestFullscreen());
+  if (p && p.catch) p.catch(() => toast('Fullscreen is not allowed here'));
+}
+$('bFull').onclick = toggleFull;
+document.addEventListener('fullscreenchange', syncFull); document.addEventListener('webkitfullscreenchange', syncFull);
+syncFull();
 $('go').onclick = () => begin(false);
 $('cont').onclick = () => begin(true);
 function init() {
@@ -376,5 +400,5 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer };
+window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer };
 init();
