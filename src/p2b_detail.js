@@ -1,0 +1,278 @@
+
+// ---------- near-land detail
+// The island meshes from buildIslands are a coarse grid (one vertex every 6–40 m). Around the camera the land is
+// re-meshed in tiles at a few metres per vertex: smooth bicubic shape + crags, hummocks, shore boulders, finer colour,
+// and small rocks and shrubs baked into the same mesh. Every tile vertex also carries the coarse mesh's height, normal
+// and colour (aCo, aCc); the vertex shader morphs to them between DET.r0 and DET.r1 from the camera, so the outer ring of
+// tiles is identical to the coarse mesh and there is no popping. Under each finished tile the coarse mesh's triangles
+// are left out of its index (cutBase). Tiles are built a few milliseconds per frame (a generator), nearest first.
+const DET = {
+  step: LOWQ ? 5 : 3, tile: 180, r0: LOWQ ? 110 : 190, r1: LOWQ ? 250 : 420, budget: LOWQ ? 2.5 : 4,
+  rocks: LOWQ ? 60 : 170, shrubs: LOWQ ? 110 : 300, mat: null, gen: null,
+};
+const ICO = (() => { // unit icosahedron, outward-facing
+  const t = (1 + Math.sqrt(5)) / 2, v = [-1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, 0, 0, -1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, t, 0, -1, t, 0, 1, -t, 0, -1, -t, 0, 1];
+  for (let i = 0; i < 36; i += 3) { const l = Math.hypot(v[i], v[i + 1], v[i + 2]); v[i] /= l; v[i + 1] /= l; v[i + 2] /= l; }
+  return { v, f: [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1] };
+})();
+let DET_TEX = null;
+function detailTexture() { // tiling noise: R fine grain, G small clumps, B mid patches, A dry/lush; each channel tiles with the texture
+  const n = 256, d = new Uint8Array(n * n * 4);
+  const tnoise = (x, y, cells, s) => { // value noise that wraps every `cells` cells
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const h = (a, b) => hash2(((a % cells) + cells) % cells, ((b % cells) + cells) % cells, s);
+    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), e = h(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + e) * u * v;
+  };
+  const tfbm = (x, y, c0, s) => { let t = 0, a = 0.5, w = 0; for (let o = 0, c = c0; o < 4; o++, c *= 2) { t += a * tnoise(x * c, y * c, c, s + o); w += a; a *= 0.5; } return t / w; };
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = x / n, v = y / n, k = (y * n + x) * 4;
+    d[k] = 255 * tfbm(u, v, 32, 11); d[k + 1] = 255 * tfbm(u, v, 12, 23); d[k + 2] = 255 * tfbm(u, v, 5, 37); d[k + 3] = 255 * tfbm(u, v, 3, 41);
+  }
+  const t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = LOWQ ? 2 : 4; t.needsUpdate = true;
+  return t;
+}
+function detailMaterial() {
+  const lod = { value: new THREE.Vector2(DET.r0, DET.r1) };
+  DET.org = { value: new THREE.Vector2() };
+  const tex = { value: DET_TEX || (DET_TEX = detailTexture()) };
+  const m = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: MAP.style === 'arctic' ? 0.8 : 0.95, metalness: 0 }), sh => {
+    sh.uniforms.uLod = lod; sh.uniforms.uOrg = DET.org; sh.uniforms.uDet = tex;
+    sh.vertexShader = 'attribute vec4 aCo; attribute vec3 aCc; uniform vec2 uLod;\n' + sh.vertexShader
+      .replace('#include <color_vertex>', `#include <color_vertex>
+        float lodM = smoothstep(uLod.x, uLod.y, length((modelMatrix * vec4(position, 1.0)).xz - cameraPosition.xz));
+        vColor.rgb = mix(vColor.rgb, aCc, lodM);`)
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = normalize(mix(normal, aCo.yzw, lodM));')
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, mix(position.y, aCo.x, lodM), position.z);');
+    // per-pixel ground texture near the camera: grain, clumps, dry patches and a bump, projected along cliff faces
+    sh.fragmentShader = 'uniform vec2 uLod, uOrg; uniform sampler2D uDet;\n' + sh.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      { // no branches here: the bump needs screen-space derivatives
+        float fd = 1.0 - smoothstep(uLod.x * 0.5, uLod.y * 0.9, length(vWP - cameraPosition)), fp = length(fwidth(vWP));
+        vec3 nw = inverseTransformDirection(normal, viewMatrix), q = vec3(vWP.x + uOrg.x, vWP.y, vWP.z + uOrg.y);
+        float steep = smoothstep(0.8, 0.5, nw.y);
+        #ifdef DET_LQ
+          vec4 a = texture2D(uDet, q.xz / 9.0), b = texture2D(uDet, q.xz / 36.0 + 0.37);
+        #else // triplanar, so cliffs are not smeared
+          vec3 tw = pow(abs(nw), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
+          vec4 a = texture2D(uDet, q.xz / 9.0) * tw.y + texture2D(uDet, q.zy / 9.0) * tw.x + texture2D(uDet, q.xy / 9.0) * tw.z;
+          vec4 b = texture2D(uDet, q.xz / 36.0 + 0.37) * tw.y + texture2D(uDet, q.zy / 36.0 + 0.37) * tw.x + texture2D(uDet, q.xy / 36.0 + 0.37) * tw.z;
+        #endif
+        vec4 c = texture2D(uDet, q.xz / 160.0 + 0.71);
+        float g = a.r * 0.45 + b.g * 0.35 + c.b * 0.2 - 0.5, dry = (c.a - 0.5) * 2.0 * (1.0 - steep);
+        diffuseColor.rgb *= 1.0 + fd * (g * mix(1.1, 1.5, steep) + dry * vec3(0.12, 0.05, -0.12));
+        float bh = fd * ((a.r - 0.5) * 0.18 * (1.0 - smoothstep(0.03, 0.1, fp)) + (b.g - 0.5) * 0.5 * (0.4 + steep) * (1.0 - smoothstep(0.2, 0.7, fp)));
+        vec3 sp = -vViewPosition, sx = dFdx(sp), sy = dFdy(sp), r1 = cross(sy, normal), r2 = cross(normal, sx);
+        float dt = dot(sx, r1) * faceDirection;
+        normal = normalize(abs(dt) * normal - sign(dt) * (dFdx(bh) * r1 + dFdy(bh) * r2));
+      }`);
+    if (LOWQ) sh.fragmentShader = '#define DET_LQ\n' + sh.fragmentShader;
+  });
+  m.customProgramCacheKey = () => 'landDetail';
+  return m;
+}
+function detailReset() {
+  DET.gen = null; DET.mat = detailMaterial();
+  for (const I of ISL) {
+    I.dC = Math.max(2, Math.round(DET.tile / I.st)); I.dS = Math.max(2, Math.min(12, Math.round(I.st / DET.step)));
+    const TN = I.dTN = Math.ceil(I.N / I.dC), n1 = I.N + 1, mx = I.dMax = new Float32Array(TN * TN).fill(-99);
+    for (let iy = 0; iy <= I.N; iy++) for (let ix = 0; ix <= I.N; ix++) {
+      const h = I.H[iy * n1 + ix], tx = Math.min(TN - 1, ix / I.dC | 0), ty = Math.min(TN - 1, iy / I.dC | 0);
+      for (const [a, b] of [[tx, ty], [tx - (ix % I.dC === 0 && tx > 0), ty], [tx, ty - (iy % I.dC === 0 && ty > 0)]]) mx[b * TN + a] = Math.max(mx[b * TN + a], h);
+    }
+    I.dTiles = new Map(); I.dReady = new Uint8Array(TN * TN); I.dDirty = 0; I.dTri = null;
+  }
+}
+function coarseAt(I, ix, iy) { // coarse grid value, continuing past the grid edge for the mainland coast strips
+  const N = I.N;
+  // floored at -12: the sea floor is hidden anyway, and the 40 m drop-offs would make the spline overshoot onto the shore
+  if (ix >= 0 && iy >= 0 && ix <= N && iy <= N) return Math.max(-12, I.H[iy * (N + 1) + ix]);
+  return I.kind === 'coast' ? Math.max(-12, coastH(I.x - I.E + ix * I.st, I.z - I.E + iy * I.st)) : -12;
+}
+function catRom(p0, p1, p2, p3, t) { return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0))); }
+function bicubicI(I, fx, fz) { // smooth height between coarse vertices (grid units), overshoot limited to the cell's range
+  const ix = Math.floor(fx), iz = Math.floor(fz), tx = fx - ix, tz = fz - iz, r = [0, 0, 0, 0];
+  for (let j = 0; j < 4; j++) r[j] = catRom(coarseAt(I, ix - 1, iz + j - 1), coarseAt(I, ix, iz + j - 1), coarseAt(I, ix + 1, iz + j - 1), coarseAt(I, ix + 2, iz + j - 1), tx);
+  const a = coarseAt(I, ix, iz), b = coarseAt(I, ix + 1, iz), c = coarseAt(I, ix, iz + 1), d = coarseAt(I, ix + 1, iz + 1);
+  const lo = Math.min(a, b, c, d), hi = Math.max(a, b, c, d), m = 0.1 * (hi - lo);
+  return Math.max(lo - m, Math.min(hi + m, catRom(r[0], r[1], r[2], r[3], tz)));
+}
+// what the coarse mesh shows at a local point: height, normal and colour interpolated over its triangle
+function coarseMesh(I, lx, lz, out) {
+  const N = I.N, n1 = N + 1, fx = Math.max(0, Math.min(N, (lx + I.E) / I.st)), fz = Math.max(0, Math.min(N, (lz + I.E) / I.st));
+  const ix = Math.min(N - 1, fx | 0), iz = Math.min(N - 1, fz | 0), tx = fx - ix, tz = fz - iz, a = iz * n1 + ix, b = a + n1, c = b + 1, d = a + 1;
+  let wa, wb, wc, wd; // PlaneGeometry splits each cell into (a,b,d) and (b,c,d)
+  if (tx + tz <= 1) { wa = 1 - tx - tz; wb = tz; wd = tx; wc = 0; } else { wa = 0; wb = 1 - tx; wd = 1 - tz; wc = tx + tz - 1; }
+  const H = I.H, Nn = I.base.attributes.normal.array, Cc = I.base.attributes.color.array;
+  out[0] = H[a] * wa + H[b] * wb + H[c] * wc + H[d] * wd;
+  for (let j = 0; j < 3; j++) { out[1 + j] = Nn[a * 3 + j] * wa + Nn[b * 3 + j] * wb + Nn[c * 3 + j] * wc + Nn[d * 3 + j] * wd; out[4 + j] = Cc[a * 3 + j] * wa + Cc[b * 3 + j] * wb + Cc[c * 3 + j] * wc + Cc[d * 3 + j] * wd; }
+  return out;
+}
+function detailD(wx, wz, h, s, sd) { // metres added to the smooth height at a world point; s = slope
+  const land = smooth(-5, 0, h);
+  if (land <= 0) return 0;
+  const n = fbm(wx / 40, wz / 40, sd, 3), fine = vnoise(wx / 6.5, wz / 6.5, sd + 80), rg = 1 - Math.abs(fbm(wx / 24, wz / 24, sd + 40, 4));
+  const rock = smooth(0.35, 0.9, s), amp = 0.45 + 2.2 * rock;
+  let d = n * amp + fine * (0.1 + 0.55 * rock) + rock * 5 * (rg * rg - 0.5) + 0.3 * amp * smooth(2, 6, h); // lifts a little inland so trees and houses on the coarse surface stay seated
+  const shore = smooth(-3.5, -0.6, h) * (1 - smooth(1.5, 5, h)), rocky = smooth(0.12, 0.3, s + 0.15 * fbm(wx / 300, wz / 300, sd + 90, 2));
+  if (shore * rocky > 0) d += shore * rocky * smooth(0.1, 0.45, fbm(wx / 11, wz / 11, sd + 60, 3)) * (1.6 + fine) * 1.6; // boulder heaps along rocky shores, none on beaches
+  return d * land;
+}
+const ROCK_COL = { greek: [0.64, 0.6, 0.53], med: [0.6, 0.58, 0.54], arctic: [0.28, 0.28, 0.29], tropic: [0.25, 0.23, 0.22] };
+const SHRUB_COL = { greek: [[0.25, 0.3, 0.13], [0.36, 0.38, 0.19]], med: [[0.17, 0.25, 0.09], [0.28, 0.35, 0.13]], tropic: [[0.14, 0.3, 0.08], [0.25, 0.42, 0.12]] };
+function* detailTile(I, T) {
+  const style = MAP.style, C = I.dC, S = I.dS, N = I.N, st = I.st, ss = st / S, E = I.E;
+  const ix0 = T.tx * C, iy0 = T.ty * C, MX = Math.min(C, N - ix0) * S, MZ = Math.min(C, N - iy0) * S, W = MX + 3, HN = MZ + 3;
+  const lx0 = -E + ix0 * st, lz0 = -E + iy0 * st, sd = I.seed * 7 + 1300;
+  const base = new Float32Array(W * HN), det = new Float32Array(W * HN);
+  for (let j = 0; j < HN; j++) { // smooth shape, with a one-vertex border for slopes and normals
+    for (let i = 0; i < W; i++) base[j * W + i] = bicubicI(I, ix0 + (i - 1) / S, iy0 + (j - 1) / S);
+    if (j % 4 === 3) yield;
+  }
+  for (let j = 0; j < HN; j++) {
+    for (let i = 0; i < W; i++) {
+      const k = j * W + i, h = base[k];
+      if (h < -6) { det[k] = h; continue; }
+      const i0 = i > 0 ? k - 1 : k, i1 = i < W - 1 ? k + 1 : k, j0 = j > 0 ? k - W : k, j1 = j < HN - 1 ? k + W : k;
+      const L = v => Math.max(v, -0.5), s = Math.hypot((L(base[i1]) - L(base[i0])) / ((i1 - i0) * ss), (L(base[j1]) - L(base[j0])) / ((j1 - j0) / W * ss)); // slope of the land only
+      det[k] = h + detailD(I.x + lx0 + (i - 1) * ss, I.z + lz0 + (j - 1) * ss, h, s, sd);
+    }
+    yield;
+  }
+  // surface vertices, then skirts (hang 3 m under the edge to hide cracks while neighbours are still building), then rocks and shrubs
+  const NV = (MX + 1) * (MZ + 1), NS = 2 * (MX + MZ), rng = mulberry(I.seed * 7919 + T.tx * 131 + T.ty * 15443);
+  const pos = [], nor = [], col = [], co = [], cc = [], idx = [], cm = [0, 0, 0, 0, 0, 0, 0];
+  const push = (x, y, z, nx, ny, nz, r, g, b) => { pos.push(x, y, z); nor.push(nx, ny, nz); col.push(r, g, b); co.push(cm[0], cm[1], cm[2], cm[3]); cc.push(cm[4], cm[5], cm[6]); };
+  const normalAt = (i, j, o) => { const k = (j + 1) * W + i + 1, nx = (det[k - 1] - det[k + 1]) / (2 * ss), nz = (det[k - W] - det[k + W]) / (2 * ss), l = Math.hypot(nx, 1, nz); o[0] = nx / l; o[1] = 1 / l; o[2] = nz / l; return o; };
+  const nv = [0, 0, 0];
+  for (let j = 0; j <= MZ; j++) {
+    for (let i = 0; i <= MX; i++) {
+      const lx = lx0 + i * ss, lz = lz0 + j * ss, h = det[(j + 1) * W + i + 1], wx = I.x + lx, wz = I.z + lz;
+      normalAt(i, j, nv); coarseMesh(I, lx, lz, cm);
+      const c = islandColor(style, I, h, nv[1], lx, lz), m = 1 + smooth(0.3, 1.5, h) * (0.13 * vnoise(wx / 3.3, wz / 3.3, sd + 120) + 0.09 * vnoise(wx / 12, wz / 12, sd + 130));
+      push(lx, h, lz, nv[0], nv[1], nv[2], c[0] * m, c[1] * m, c[2] * m);
+    }
+    yield;
+  }
+  const deep = k => pos[k * 3 + 1] < -3 && co[k * 4] < -3;
+  for (let j = 0; j < MZ; j++) for (let i = 0; i < MX; i++) {
+    const a = j * (MX + 1) + i, b = a + MX + 1, c = b + 1, d = a + 1;
+    if (deep(a) && deep(b) && deep(c) && deep(d)) continue;
+    idx.push(a, b, d, b, c, d);
+  }
+  const ring = [];
+  for (let i = 0; i < MX; i++) ring.push(i);
+  for (let j = 0; j < MZ; j++) ring.push(j * (MX + 1) + MX);
+  for (let i = MX; i > 0; i--) ring.push(MZ * (MX + 1) + i);
+  for (let j = MZ; j > 0; j--) ring.push(j * (MX + 1));
+  ring.forEach(v => { // skirt vertex under each edge vertex
+    for (let q = 0; q < 4; q++) cm[q] = co[v * 4 + q]; for (let q = 0; q < 3; q++) cm[4 + q] = cc[v * 3 + q];
+    cm[0] -= 3; push(pos[v * 3], pos[v * 3 + 1] - 3, pos[v * 3 + 2], nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2], col[v * 3], col[v * 3 + 1], col[v * 3 + 2]);
+  });
+  for (let r = 0; r < NS; r++) {
+    const a = ring[r], b = ring[(r + 1) % NS], sa = NV + r, sb = NV + (r + 1) % NS;
+    if (deep(a) && deep(b)) continue;
+    idx.push(a, sa, b, b, sa, sb, a, b, sa, b, sb, sa); // both windings: cheaper than working out which side faces out
+  }
+  yield;
+  // rocks (faceted) and shrubs (round), baked in; far away they flatten into the coarse ground
+  const sample = (lx, lz) => { // detailed height + normal at a point inside the tile
+    const fx = (lx - lx0) / ss, fz = (lz - lz0) / ss, i = Math.min(MX - 1, fx | 0), j = Math.min(MZ - 1, fz | 0), tx = fx - i, tz = fz - j, k = (j + 1) * W + i + 1;
+    return lerp(lerp(det[k], det[k + 1], tx), lerp(det[k + W], det[k + W + 1], tx), tz);
+  };
+  const rc = ROCK_COL[style] || ROCK_COL.med, sc = SHRUB_COL[style], m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sv = new THREE.Vector3(), tmp = new THREE.Vector3();
+  const blob = (x, y, z, rx, ry, rz, flat, c0, jit) => {
+    e.set((rng() - 0.5) * 0.4, rng() * 6.283, (rng() - 0.5) * 0.4); q.setFromEuler(e); m4.compose(p.set(x, y, z), q, sv.set(rx, ry, rz));
+    coarseMesh(I, x, z, cm); cm[0] -= 0.3;
+    const vs = [];
+    for (let k = 0; k < 12; k++) { const f = 1 + (rng() - 0.5) * jit; vs.push(tmp.set(ICO.v[k * 3] * f, ICO.v[k * 3 + 1] * f, ICO.v[k * 3 + 2] * f).applyMatrix4(m4).clone()); }
+    const shade = () => { const t = rng() * 0.12 - 0.06; return [Math.max(0, c0[0] + t), Math.max(0, c0[1] + t), Math.max(0, c0[2] + t)].map(v => Math.pow(v, 2.2)); };
+    if (flat) { // own vertices per face, face normals
+      for (let f = 0; f < 60; f += 3) {
+        const A = vs[ICO.f[f]], Bv = vs[ICO.f[f + 1]], Cv = vs[ICO.f[f + 2]], n = new THREE.Vector3().subVectors(Bv, A).cross(tmp.subVectors(Cv, A)).normalize(), c = shade(), b0 = pos.length / 3;
+        for (const V of [A, Bv, Cv]) push(V.x, V.y, V.z, n.x, n.y, n.z, c[0], c[1], c[2]);
+        idx.push(b0, b0 + 1, b0 + 2);
+      }
+    } else {
+      const b0 = pos.length / 3, c = shade();
+      vs.forEach(V => { const n = tmp.subVectors(V, p).normalize(); n.y = n.y * 0.6 + 0.4; n.normalize(); const k = 0.75 + 0.25 * Math.max(0, n.y); push(V.x, V.y, V.z, n.x, n.y, n.z, c[0] * k, c[1] * k, c[2] * k); });
+      for (let f = 0; f < 60; f++) idx.push(b0 + ICO.f[f]);
+    }
+  };
+  for (let t = 0; t < DET.rocks; t++) {
+    const lx = lx0 + rng() * MX * ss, lz = lz0 + rng() * MZ * ss, h = sample(lx, lz);
+    if (h < -1.2) continue;
+    const ny = normalAt(Math.round((lx - lx0) / ss), Math.round((lz - lz0) / ss), nv)[1], steep = ny < 0.86, shore = h < 3;
+    const pr = steep ? 0.5 : shore ? (style === 'tropic' && ny > 0.97 ? 0.03 : 0.35) : style === 'arctic' ? 0.4 : 0.07;
+    if (rng() > pr) continue;
+    const r = 0.35 + Math.pow(rng(), 2.2) * (shore ? 2.4 : 1.6), hy = r * (0.5 + rng() * 0.35);
+    blob(lx, h - hy * 0.3, lz, r * (0.8 + rng() * 0.4), hy, r * (0.8 + rng() * 0.4), true, rc, 0.45);
+  }
+  if (sc) for (let t = 0; t < DET.shrubs; t++) {
+    const lx = lx0 + rng() * MX * ss, lz = lz0 + rng() * MZ * ss, h = sample(lx, lz);
+    if (h < (style === 'tropic' ? 2.6 : 1.8) || h > I.peak * 0.95) continue;
+    if (normalAt(Math.round((lx - lx0) / ss), Math.round((lz - lz0) / ss), nv)[1] < 0.8) continue;
+    if (style !== 'tropic' && fbm(lx / 260, lz / 260, I.seed + 300, 4) < (style === 'greek' ? 0.05 * (2 - (I.forest || 1)) - 0.18 : -0.2)) continue;
+    const r = 0.5 + rng() * 1.2, k = rng(), c0 = sc[0].map((v, i) => lerp(v, sc[1][i], k));
+    blob(lx, h - 0.15, lz, r * (0.8 + rng() * 0.4), r * (0.55 + rng() * 0.3), r * (0.8 + rng() * 0.4), false, c0, 0.3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('aCo', new THREE.Float32BufferAttribute(co, 4)); g.setAttribute('aCc', new THREE.Float32BufferAttribute(cc, 3));
+  g.setIndex(idx); g.computeBoundingSphere(); g.boundingSphere.radius += 12;
+  return new THREE.Mesh(g, DET.mat);
+}
+function tileDist(I, tx, ty, lx, lz) { // camera (island-local) to the nearest point of a tile
+  const w = I.dC * I.st, x0 = -I.E + tx * w, z0 = -I.E + ty * w;
+  return Math.hypot(Math.max(0, x0 - lx, lx - x0 - w), Math.max(0, z0 - lz, lz - z0 - w));
+}
+function cutBase(I) { // coarse triangles that are not under a finished detail tile
+  const tri = I.tri, out = I.base.index.array, R = I.dReady;
+  if (!I.dTri) { // tile of each coarse triangle, once
+    const n1 = I.N + 1, C = I.dC, TN = I.dTN, tt = I.dTri = new Uint16Array(tri.length / 3);
+    for (let t = 0; t < tri.length; t += 3) {
+      const a = tri[t], b = tri[t + 1], c = tri[t + 2], ix = Math.min(a % n1, b % n1, c % n1), iy = Math.min(a, b, c) / n1 | 0;
+      tt[t / 3] = Math.min(TN - 1, iy / C | 0) * TN + Math.min(TN - 1, ix / C | 0);
+    }
+  }
+  const tt = I.dTri;
+  let n = 0;
+  for (let t = 0, k = 0; k < tt.length; t += 3, k++) if (!R[tt[k]]) { out[n] = tri[t]; out[n + 1] = tri[t + 1]; out[n + 2] = tri[t + 2]; n += 3; }
+  I.base.setDrawRange(0, n); I.base.index.needsUpdate = true; I.dDirty = 0;
+}
+function updateDetail(force) {
+  if (!DET.mat) return;
+  DET.org.value.set(((O.x % 2880) + 2880) % 2880, ((O.z % 2880) + 2880) % 2880); // 2880 m: a multiple of every texture period
+  const cx = camera.position.x + O.x, cz = camera.position.z + O.z, RR = DET.r1 + 30, RE = RR + 160, want = [];
+  for (const I of ISL) {
+    if (!I.dTiles) continue;
+    const lx = cx - I.x, lz = cz - I.z, TN = I.dTN, w = I.dC * I.st;
+    for (const [key, T] of I.dTiles) if (tileDist(I, T.tx, T.ty, lx, lz) > RE) {
+      if (T.mesh) { I.group.remove(T.mesh); T.mesh.geometry.dispose(); I.dReady[key] = 0; I.dDirty = 1; }
+      if (DET.gen && DET.gen.T === T) DET.gen = null;
+      I.dTiles.delete(key);
+    }
+    if (Math.abs(lx) > I.E + RR || Math.abs(lz) > I.E + RR) continue;
+    const ax = Math.max(0, Math.floor((lx - RR + I.E) / w)), bx = Math.min(TN - 1, Math.floor((lx + RR + I.E) / w));
+    const ay = Math.max(0, Math.floor((lz - RR + I.E) / w)), by = Math.min(TN - 1, Math.floor((lz + RR + I.E) / w));
+    for (let ty = ay; ty <= by; ty++) for (let tx = ax; tx <= bx; tx++) {
+      const key = ty * TN + tx;
+      if (I.dMax[key] < -3 || I.dTiles.has(key)) continue;
+      const d = tileDist(I, tx, ty, lx, lz);
+      if (d < RR) want.push([d, I, tx, ty, key]);
+    }
+  }
+  want.sort((a, b) => a[0] - b[0]);
+  const t0 = performance.now();
+  while (force || performance.now() - t0 < DET.budget) {
+    if (!DET.gen) {
+      const nx = want.shift();
+      if (!nx) break;
+      const [, I, tx, ty, key] = nx, T = { tx, ty, mesh: null };
+      I.dTiles.set(key, T); DET.gen = { I, T, key, it: detailTile(I, T) };
+    }
+    const r = DET.gen.it.next();
+    if (r.done) { const { I, T, key } = DET.gen; T.mesh = r.value; I.group.add(T.mesh); I.dReady[key] = 1; I.dDirty = 1; DET.gen = null; }
+  }
+  for (const I of ISL) if (I.dDirty) cutBase(I);
+}

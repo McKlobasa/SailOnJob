@@ -23,6 +23,7 @@ top-level `const`s are shared; a `const` used during `init()` must come from a f
 | `physics.js` | `BOATS` specs (cruiser, jclass, garcia, cat) and `stepBoat`: sail lift/drag, hull resistance, heel, yaw, leeway, grounding; `catHeel` for the catamaran (roll about the leeward hull, crew on the trapeze `crewX`, flying a hull `fly`, capsize and automatic righting `capsized`/`capT`) |
 | `p1_world.js` | noise/fbm, `MAPS` (adriatic, arctic, tropic, odyssey), island shapes (`islandH`, kinds hill/mount/atoll/cay/volcano/mesa/coast), `depthAt`, Gerstner waves (`waveH`, `waveExtra` hook), wind & weather, the mythic mainland coast (`mythCoastZ`, `coastH`) |
 | `p2_render.js` | renderer, sky (scattering → cube render target used as IBL), ocean shader (shallows atlas of the 8 nearest islands, whirlpool uniform `uWhirl`), `patch()` for curvature + fog on materials, island meshes, vegetation, villages, icebergs, glow points (mode 0 steady, 1 lighthouse flash, 2 fire flicker) |
+| `p2b_detail.js` | near-land detail LOD: tiles of ~3 m terrain (5 m on `LOWQ`) around the camera with crags, shore boulders, baked rocks/shrubs and a per-pixel ground texture; each vertex also carries the coarse mesh's height/normal/colour (`aCo`, `aCc`) and the vertex shader morphs to them between `DET.r0` and `DET.r1`, so there is no seam or popping. The coarse island triangles under finished tiles are dropped from its index (`cutBase`). Built a few ms per frame (generator), nearest first. Visual only: `depthAt`/physics still use the coarse grid |
 | `p3a_core.js` | boat-building toolkit: materials `M`, hull/deck/coachroof/rig builders, `updateSails`, live helm instruments (canvas screens, analog brass dials), flags, `BUILDERS`, `setBoatModel` |
 | `p3b_boats.js` | the three boats: `BUILDERS.cruiser`, `.jclass` (1930s classic, wooden wheel, Kelvin-sphere binnacle, brass dials), `.garcia` (aluminium explorer, chartplotters, instrument pod, saloon) |
 | `p3c_cat.js` | `BUILDERS.cat`: 5.3 m racing catamaran (two hulls built once and copied to ±`BT.twin`, trampoline, beams, bridle, rotating wing mast, trapeze, tiller bar), `sailor()` figures; `inst()` poses the crew each frame and moves `helmEye` to the windward hull; `heelY` lifts the platform as she pivots on the lee hull |
@@ -52,7 +53,7 @@ need a unique `customProgramCacheKey`.
 Headless Chrome via Playwright with SwiftShader works. Set `window.__TEST = 1` before load to stop the main loop, then
 drive it through `window.__sail`: `selectMap(id)`, `selectBoatModel(id)`, `begin(false)`, `hours` + `updateSky(true)`,
 `teleport(x, z, heading)`, `advance(seconds)` (physics only), `play(seconds, fps)` (physics + per-frame visuals, so wake/spray build up), `water()` (wake/spray/boat/camera objects), `mon(seconds)` (monsters), `cam.{yaw,pitch,dist,hy,hp}`, `toggleView()`
-(helm), `toggleChart()`, `render()`. Map building is asynchronous: wait until the `#go` button is enabled again.
+(helm), `toggleChart()`, `render()`, `detail()` (finish all near-land tiles now), `depthAt(x, z)`. Map building is asynchronous: wait until the `#go` button is enabled again.
 Check the console for errors after a live run on each map and boat.
 
 ## Deploying

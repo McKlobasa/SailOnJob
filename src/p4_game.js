@@ -102,7 +102,8 @@ function clearWorld() {
   world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   world.clear(); glowPts.length = 0; glowMats.length = 1; iceSmall = null;
   if (ripTex) ripTex.dispose(); if (atlasTex) atlasTex.dispose();
-  for (const I of ISL) { I.H = null; I.group = null; }
+  for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; }
+  DET.mat = null; DET.gen = null;
 }
 function build(id) {
   clearWorld();
@@ -115,6 +116,7 @@ function build(id) {
   buildIslandData();
   ripTex = makeRippleTex(rng);
   atlasTex = buildIslands(rng);
+  detailReset();
   if (MAP.style === 'greek') buildMyth(rng);
   buildBergs(rng);
   resetLife();
@@ -310,4 +312,5 @@ function updateVisuals(dtR) {
   const SL = Math.max(60, BT.shadow * 3); sunLight.position.set(lx + sd.x * SL, pose.y + Math.max(sd.y, 0.05) * SL, lz + sd.z * SL); sunLight.target.position.set(lx, pose.y, lz);
   const md = U.uMoon.value; moonLight.position.set(lx + md.x * 60, md.y * 60, lz + md.z * 60); moonLight.target.position.set(lx, 0, lz);
   for (const g of glowMats) g.uniforms.uPx.value = renderer.getPixelRatio();
+  updateDetail();
 }

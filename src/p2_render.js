@@ -312,6 +312,10 @@ function terrainColor(style, I, h, ny, x, z) {
   if (veg > -0.12 && h < I.peak * 0.92) { const t = 0.5 + v2 * 0.5; return srgb(lerp(0.17, 0.27, t), lerp(0.24, 0.31, t), lerp(0.10, 0.14, t)); }
   return srgb(0.50 + v2 * 0.05, 0.47, 0.32);
 }
+function islandColor(style, I, h, ny, x, z) { // terrain colour, darkened where the shore is wet
+  const c = terrainColor(style, I, h, ny, x, z), f = smooth(-3, 0.3, h), wet = style === 'tropic' ? srgb(0.6, 0.58, 0.5) : [0.18, 0.2, 0.17];
+  return [lerp(wet[0], c[0], f), lerp(wet[1], c[1], f), lerp(wet[2], c[2], f)];
+}
 function palmGeos() {
   const tr = new THREE.CylinderGeometry(0.17, 0.27, 1, 7, 8); tr.translate(0, 0.5, 0);
   const P = tr.attributes.position; for (let k = 0; k < P.count; k++) { const y = P.getY(k); P.setX(k, P.getX(k) + 1.4 * y * y); }
@@ -351,17 +355,15 @@ function buildIslands(rng) {
     const Nn = g.attributes.normal;
     for (let k = 0; k < P.count; k++) {
       const h = I.H[k], x = P.getX(k), z = P.getZ(k);
-      let c = terrainColor(style, I, h, Nn.getY(k), x, z);
-      const shoreFade = smooth(-3, 0.3, h), wet = style === 'tropic' ? srgb(0.6, 0.58, 0.5) : [0.18, 0.2, 0.17];
-      c = c.map((cc, j) => lerp(wet[j], cc, shoreFade));
+      const c = islandColor(style, I, h, Nn.getY(k), x, z);
       cols[k * 3] = c[0]; cols[k * 3 + 1] = c[1]; cols[k * 3 + 2] = c[2];
     }
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
     const ix = g.index.array, keep = [];
     for (let t = 0; t < ix.length; t += 3) if (Math.max(I.H[ix[t]], I.H[ix[t + 1]], I.H[ix[t + 2]]) > -9) keep.push(ix[t], ix[t + 1], ix[t + 2]);
-    g.setIndex(keep);
+    I.tri = new Uint32Array(keep); g.setIndex(new THREE.BufferAttribute(I.tri.slice(), 1)); // p2b_detail.js cuts holes where its near tiles are
     const grp = new THREE.Group(); I.group = grp; world.add(grp);
-    const mesh = new THREE.Mesh(g, terrainMat); mesh.frustumCulled = false; grp.add(mesh);
+    const mesh = new THREE.Mesh(g, terrainMat); mesh.frustumCulled = false; grp.add(mesh); I.base = g;
     for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
       const h = sampleI(I, -I.E + (x + 0.5) / 128 * 2 * I.E, -I.E + (y + 0.5) / 128 * 2 * I.E);
       const o = (y * AN * 128 + ii * 128 + x) * 4; atlas[o] = Math.max(0, Math.min(255, (h + 30) / 40 * 255)); atlas[o + 3] = 255;
