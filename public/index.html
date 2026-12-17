@@ -4054,7 +4054,8 @@ const postMat = (fs, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexSha
 // bright-pass + 4-tap box downsample: highlights glow strongly, the whole frame a little (diffusion filter)
 const glowDown = postMat(`
   uniform sampler2D tSrc; uniform vec2 uPx; varying vec2 vUv;
-  vec3 tap(vec2 o){ vec3 c = texture2D(tSrc, vUv + o * uPx).rgb; float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return c * (0.06 + 1.6 * smoothstep(0.55, 1.0, l)); }
+  vec3 clean(vec3 c){ return any(isnan(c)) ? vec3(0.0) : any(isinf(c)) ? vec3(1.0) : clamp(c, 0.0, 1.0); }
+  vec3 tap(vec2 o){ vec3 c = texture2D(tSrc, vUv + o * uPx).rgb; c = clean(c); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return c * (0.05 + 1.1 * smoothstep(0.6, 1.0, l)); }
   void main(){ gl_FragColor = vec4((tap(vec2(-1.0,-1.0)) + tap(vec2(1.0,-1.0)) + tap(vec2(-1.0,1.0)) + tap(vec2(1.0,1.0))) * 0.25, 1.0); }`,
   { tSrc: { value: null }, uPx: { value: new THREE.Vector2() } });
 // 9-tap gaussian in 5 bilinear fetches
@@ -4064,15 +4065,26 @@ const glowBlur = postMat(`
     vec3 c = texture2D(tSrc, vUv).rgb * 0.2270 + (texture2D(tSrc, vUv + a).rgb + texture2D(tSrc, vUv - a).rgb) * 0.3162 + (texture2D(tSrc, vUv + b).rgb + texture2D(tSrc, vUv - b).rgb) * 0.0703;
     gl_FragColor = vec4(c, 1.0); }`,
   { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } });
+// veiling glare: how much bright light is in view (8×8 taps of the glow), eased over about a second so
+// the wash-out when you look toward the sun swells and fades gently instead of flickering as the boat rocks
+const veilAvg = postMat(`
+  uniform sampler2D tSrc; varying vec2 vUv;
+  void main(){ vec3 c = vec3(0.0); for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) c += texture2D(tSrc, (vec2(float(i), float(j)) + 0.5) / 8.0).rgb;
+    gl_FragColor = vec4(c / 64.0, 1.0); }`, { tSrc: { value: null } });
+const veilEase = postMat(`
+  uniform sampler2D tPrev, tCur; uniform float uK; varying vec2 vUv;
+  void main(){ gl_FragColor = vec4(mix(texture2D(tPrev, vec2(0.5)).rgb, texture2D(tCur, vec2(0.5)).rgb, uK), 1.0); }`,
+  { tPrev: { value: null }, tCur: { value: null }, uK: { value: 1 } });
 const grade = postMat(`
-  uniform sampler2D tSrc, tGlow; uniform float uAsp, uTime, uBar, uGlow, uNight; uniform vec2 uRes; varying vec2 vUv;
+  uniform sampler2D tSrc, tGlow, tVeil; uniform float uAsp, uTime, uBar, uGlow, uVeil, uNight; uniform vec2 uRes; varying vec2 vUv;
   vec3 toSRGB(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
   float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
   void main(){
     vec2 d = vUv - 0.5; vec2 da = d * vec2(uAsp, 1.0); float r = length(da) / length(vec2(uAsp, 1.0) * 0.5);
     vec2 ca = d * 0.0022 * r * r;                       // faint lens fringing toward the corners
     vec3 c = vec3(texture2D(tSrc, vUv - ca).r, texture2D(tSrc, vUv).g, texture2D(tSrc, vUv + ca).b);
-    c += texture2D(tGlow, vUv).rgb * uGlow;
+    c = any(isnan(c)) ? vec3(0.0) : any(isinf(c)) ? vec3(1.0) : c; // a stray NaN/inf pixel stays one pixel, as on screen
+    c += texture2D(tGlow, vUv).rgb * uGlow + max(texture2D(tVeil, vec2(0.5)).rgb - 0.03, 0.0) * uVeil; // glow + eased veiling glare
     c = toSRGB(c);
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, c * c * (3.0 - 2.0 * c), 0.42 * smoothstep(0.04, 0.3, l) * (1.0 - 0.6 * uNight)); // filmic contrast, sparing the darks
@@ -4087,7 +4099,7 @@ const grade = postMat(`
     float y = abs(vUv.y - 0.5) * 2.0;                    // letterbox
     c *= 1.0 - smoothstep(1.0 - uBar - 1.5 / uRes.y, 1.0 - uBar, y);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0); }`,
-  { tSrc: { value: null }, tGlow: { value: null }, uAsp: { value: 1 }, uTime: { value: 0 }, uBar: { value: 0 }, uGlow: { value: 0.55 }, uNight: { value: 0 }, uRes: { value: new THREE.Vector2() } });
+  { tSrc: { value: null }, tGlow: { value: null }, tVeil: { value: null }, uVeil: { value: 3.2 }, uAsp: { value: 1 }, uTime: { value: 0 }, uBar: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 }, uRes: { value: new THREE.Vector2() } });
 
 function lookTargets() {
   const v = renderer.getDrawingBufferSize(new THREE.Vector2()), w = Math.max(1, v.x), h = Math.max(1, v.y);
@@ -4096,12 +4108,11 @@ function lookTargets() {
     look.rt.texture.colorSpace = THREE.LinearSRGBColorSpace; look.rt.isXRRenderTarget = true; // three then tone-maps into it and writes this (linear) colour space
     const o = { type: THREE.HalfFloatType, depthBuffer: false };
     look.ga = new THREE.WebGLRenderTarget(1, 1, o); look.gb = new THREE.WebGLRenderTarget(1, 1, o);
+    look.va = new THREE.WebGLRenderTarget(1, 1, o); look.vb = [new THREE.WebGLRenderTarget(1, 1, o), new THREE.WebGLRenderTarget(1, 1, o)]; look.vi = 0; look.v0 = true;
   }
-  if (look.rt.width !== w || look.rt.height !== h) {
-    look.rt.setSize(w, h);
-    const gw = Math.max(1, Math.round(w / 4)), gh = Math.max(1, Math.round(h / 4));
-    look.ga.setSize(gw, gh); look.gb.setSize(gw, gh);
-  }
+  if (look.rt.width !== w || look.rt.height !== h) look.rt.setSize(w, h);
+  const gw = Math.max(1, Math.round(w / 4)), gh = Math.max(1, Math.round(h / 4));
+  if (look.ga.width !== gw || look.ga.height !== gh) { look.ga.setSize(gw, gh); look.gb.setSize(gw, gh); }
 }
 function pass(mat, target) { postQuad.material = mat; renderer.setRenderTarget(target); renderer.render(postScene, postCam); }
 function present(dt) {
@@ -4117,7 +4128,11 @@ function present(dt) {
     glowBlur.uniforms.tSrc.value = look.ga.texture; glowBlur.uniforms.uDir.value.set((i + 1) / gw, 0); pass(glowBlur, look.gb);
     glowBlur.uniforms.tSrc.value = look.gb.texture; glowBlur.uniforms.uDir.value.set(0, (i + 1) / gh); pass(glowBlur, look.ga);
   }
-  const u = grade.uniforms;
+  veilAvg.uniforms.tSrc.value = look.ga.texture; pass(veilAvg, look.va);
+  const prev = look.vb[look.vi], next = look.vb[look.vi ^= 1];
+  veilEase.uniforms.tPrev.value = prev.texture; veilEase.uniforms.tCur.value = look.va.texture;
+  veilEase.uniforms.uK.value = look.v0 ? 1 : 1 - Math.exp(-Math.min(dt || 0.016, 1) / 1.2); look.v0 = false; pass(veilEase, next);
+  const u = grade.uniforms; u.tVeil.value = next.texture;
   u.tSrc.value = look.rt.texture; u.tGlow.value = look.ga.texture; u.uAsp.value = asp; u.uTime.value = look.t; u.uBar.value = look.bar;
   u.uNight.value = U.uNight.value; u.uRes.value.set(W, H);
   pass(grade, null);
@@ -4126,7 +4141,7 @@ function present(dt) {
 // ---------- look panel
 const LOOK_NAMES = { natural: 'Natural', cinematic: 'Cinematic', widescreen: 'Widescreen' };
 const fovName = f => f < 42 ? 'narrow, like a long lens' : f < 50 ? 'a little narrower' : f <= 60 ? (f === FOV0 ? 'standard' : 'close to standard') : f < 72 ? 'a little wider' : 'wide, like a wide-angle lens';
-function setLook(m) { if (!look.ok && m !== 'natural') { toast('This device cannot show the cinematic look'); return; } look.mode = m; look.bar = 0; saveLook(); syncLook(); }
+function setLook(m) { if (!look.ok && m !== 'natural') { toast('This device cannot show the cinematic look'); return; } look.mode = m; look.bar = 0; look.v0 = true; saveLook(); syncLook(); }
 function setFov(f) { look.fov = f; camera.fov = f; camera.updateProjectionMatrix(); saveLook(); syncLook(); }
 function toggleLook() { const p = $('look'); p.hidden = !p.hidden; if (!p.hidden) { $('wx').hidden = true; syncLook(); } }
 function syncLook() {
@@ -4516,7 +4531,7 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: () => { updateSky(true); updateVisuals(0.016); present(1); }, look, setLook, setFov };
+window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer };
 init();
 // ---------- wildlife: birds, dolphins, whales, fish, turtles, seals (spawned around the boat)
 const LIFE = {
