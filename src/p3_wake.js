@@ -20,10 +20,20 @@ const SEA_Y_GLSL = `${WAVE_GLSL}
     vec2 cd=xz-cameraPosition.xz; return d.y-dot(cd,cd)*7.848e-8;
   }`;
 const seaU = { uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P }, uCenter: { value: new THREE.Vector2() }, uWhirl: { value: new THREE.Vector4(1e6, 1e6, 1, 0) } };
-function waterMat(vert, frag, o = {}) {
-  const bias = o.bias || '0.0';
-  return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: Object.assign({ uNorm: { value: null } }, o.uniforms || {}, seaU, U),
+// Foam on the open sea is baked every frame into a top-down texture around the boat (foamBake) and drawn by the ocean
+// shader itself, so it sits exactly on the drawn waves: a separate foam mesh can never follow every crest. Beyond the
+// baked square the old on-sea meshes take over (there waves are small on screen and the depth bias hides clipping).
+const FOAM_RES = LOWQ ? 512 : 1024;
+const foamBake = { rt: new THREE.WebGLRenderTarget(FOAM_RES, FOAM_RES, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }),
+  scene: new THREE.Scene(), cam: new THREE.OrthographicCamera(-1, 1, 1, -1, -500, 500), area: new THREE.Vector3(0, 0, 1) }; // area: centre x, z, half-size (m)
+foamBake.cam.up.set(0, 0, -1); foamBake.cam.position.set(0, 100, 0); foamBake.cam.lookAt(0, 0, 0);
+const FOAM_N_GLSL = `float foamN(sampler2D t,vec2 xz){ return texture2D(t,xz/2.6).z*0.55+texture2D(t,xz/1.0+0.37).z*0.45; }`;
+const FOAM_OUT_GLSL = `${FOAM_N_GLSL} uniform vec3 uFoamArea; float foamOut(vec2 xz){ vec2 q=abs(xz-uFoamArea.xy)/uFoamArea.z; return smoothstep(0.8,0.95,max(q.x,q.y)); }`;
+function waterMat(vert, frag, o = {}) { // o.bake: also make a twin material that writes only coverage, for foamBake
+  const bias = o.bias || '0.0', uniforms = Object.assign({ uNorm: { value: null }, uFoamArea: { value: foamBake.area } }, o.uniforms || {}, seaU, U);
+  const make = bake => new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms, defines: bake ? { BAKE: 1 } : {},
+    ...(bake ? { blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor } : {}),
     vertexShader: `${SEA_Y_GLSL}
       ${vert.decl}
       #include <common>
@@ -31,19 +41,40 @@ function waterMat(vert, frag, o = {}) {
       void main(){ ${vert.body}
       #include <logdepthbuf_vertex>
       }`,
-    fragmentShader: `uniform sampler2D uNorm; uniform vec3 uAmb,uSunCol,uSun; uniform float uSunE; ${frag.decl}
+    fragmentShader: `uniform sampler2D uNorm; uniform vec3 uAmb,uSunCol,uSun; uniform float uSunE; ${FOAM_OUT_GLSL} ${frag.decl}
       #include <logdepthbuf_pars_fragment>
       void main(){
         #include <logdepthbuf_fragment>
-        #ifdef USE_LOGDEPTHBUF
+        #if defined(USE_LOGDEPTHBUF) && !defined(BAKE)
         gl_FragDepth=log2(max(vFragDepth-(${bias}),1.0))*logDepthBufFC*0.5;
         #endif
         ${WATER_LIGHT}
         ${frag.body}
+        #ifdef BAKE
+        gl_FragColor=vec4(fD,1.0-fL,0.0,1.0); // density and (inverted) noise threshold; max-blended, foam texture applied by the ocean
+        #else
+        ${o.bake ? 'gl_FragColor=vec4(l,clamp(fD*smoothstep(fL,fL+0.35,foamN(uNorm,vXZ)),0.0,0.9)*foamOut(vXZ));' : ''}
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        #endif
       }`,
   });
+  const m = make(false); if (o.bake) m.userData.bake = make(true); return m;
+}
+function addFoamMesh(geo, mat, order) { // the scene mesh (far field) and, if it has one, its baked twin
+  const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = order; scene.add(m);
+  if (mat.userData.bake) { const b = new THREE.Mesh(geo, mat.userData.bake); b.frustumCulled = false; b.renderOrder = order; foamBake.scene.add(b); }
+  return m;
+}
+function bakeFoam(cx, cz) {
+  const R = 90 * Math.sqrt(BT.wakeW), px = 2 * R / FOAM_RES;
+  cx = Math.round(cx / px) * px; cz = Math.round(cz / px) * px; // snap to whole texels so the foam does not crawl
+  foamBake.area.set(cx, cz, R);
+  const c = foamBake.cam; c.left = -R; c.right = R; c.top = R; c.bottom = -R; c.position.set(cx, 100, cz); c.updateProjectionMatrix(); c.updateMatrixWorld();
+  const prev = renderer.getRenderTarget(), cc = renderer.getClearColor(new THREE.Color()), ca = renderer.getClearAlpha();
+  renderer.setRenderTarget(foamBake.rt); renderer.setClearColor(0x000000, 0); renderer.clear(true, false, false);
+  renderer.render(foamBake.scene, c);
+  renderer.setRenderTarget(prev); renderer.setClearColor(cc, ca);
 }
 const onSea = off => `vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position.x,seaY(position.xz)+${off},position.z,1.0);`;
 function ribbonIdx(rows, cols, base, idx) { // quads of a rows×cols vertex grid
@@ -64,16 +95,14 @@ const wake = { pts: [], bow: [], D: 0 };
   wake.mat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.04') }, {
     decl: 'varying vec4 vA; varying vec2 vXZ;',
     body: `float age=vA.x, s=vA.y, str=vA.z, tw=vA.w; // tw: where the two hull wakes of a catamaran run (fraction of the half-width)
-        float n=texture2D(uNorm,vXZ/3.0).z*0.6+texture2D(uNorm,vXZ/1.3).z*0.4;
         float fresh=exp(-age*110.0/5.0);
         float edge=smoothstep(1.0,0.55,abs(s));
         float sc=tw>0.0?abs(abs(s)-tw)/max(1.0-tw,0.3):abs(s);
         float core=smoothstep(0.5,0.0,sc)*(0.6+0.9*fresh);
         if(tw>0.0) edge*=mix(0.3,1.0,smoothstep(tw*0.3,tw,abs(s))); // clean water between the hulls
-        float a=(edge*0.55+core)*pow(1.0-age,1.6)*smoothstep(0.3+age*0.4-fresh*0.25,0.8,n+0.25)*str;
-        gl_FragColor=vec4(l,clamp(a,0.0,0.9));`,
-  }, { bias: '0.25+0.012*vFragDepth' });
-  wake.mesh = new THREE.Mesh(wake.geo, wake.mat); wake.mesh.frustumCulled = false; wake.mesh.renderOrder = 2; scene.add(wake.mesh);
+        float fD=(edge*0.55+core)*pow(1.0-age,1.6)*str, fL=0.05+age*0.4-fresh*0.25;`,
+  }, { bias: '0.25+0.012*vFragDepth', bake: true });
+  wake.mesh = addFoamMesh(wake.geo, wake.mat, 2);
 }
 { // Kelvin arms: two foam lines spreading from the bow at 19.5° with feathered diverging crests
   const idx = []; ribbonIdx(ARM_N, 2, 0, idx); ribbonIdx(ARM_N, 2, ARM_N * 2, idx);
@@ -81,13 +110,11 @@ const wake = { pts: [], bow: [], D: 0 };
   wake.armMat = waterMat({ decl: 'attribute vec4 aW; varying vec4 vA; varying vec2 vXZ;', body: 'vA=aW; ' + onSea('0.05') }, {
     decl: 'varying vec4 vA; varying vec2 vXZ;',
     body: `float fade=vA.x, s=vA.y, str=vA.z, ph=vA.w;
-        float n=texture2D(uNorm,vXZ/2.4).z*0.6+texture2D(uNorm,vXZ/0.9).z*0.4;
         float line=exp(-pow((s-0.35)*2.6,2.0))+0.35*exp(-pow((s+0.2)*2.2,2.0));
         float crest=0.55+0.45*sin(ph*6.2832+s*2.0);
-        float a=line*crest*fade*str*smoothstep(0.42+0.3*(1.0-fade),0.85,n+0.22);
-        gl_FragColor=vec4(l,clamp(a,0.0,0.8));`,
-  }, { bias: '0.25+0.012*vFragDepth' });
-  wake.arms = new THREE.Mesh(wake.armGeo, wake.armMat); wake.arms.frustumCulled = false; wake.arms.renderOrder = 2; scene.add(wake.arms);
+        float fD=line*crest*fade*str*0.9, fL=0.2+0.3*(1.0-fade);`,
+  }, { bias: '0.25+0.012*vFragDepth', bake: true });
+  wake.arms = addFoamMesh(wake.armGeo, wake.armMat, 2);
 }
 { // foam collar round the waterline, and see-through water over the deck when the rail is under
   const idx = []; for (let k = 0; k < 4; k++) ribbonIdx(WASH_N, 4, WASH_N * 4 * k, idx); // two strips (port, starboard) per hull, up to two hulls
@@ -95,11 +122,9 @@ const wake = { pts: [], bow: [], D: 0 };
   wake.colMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'vF=aF; ' + onSea('0.04') }, {
     decl: 'varying vec2 vF; varying vec2 vXZ;',
     body: `float str=vF.x, froth=vF.y;
-        float n=texture2D(uNorm,vXZ/2.0).z*0.55+texture2D(uNorm,vXZ/0.7+0.37).z*0.45;
-        float foam=smoothstep(0.62-0.32*froth,0.85,n+0.25);
-        gl_FragColor=vec4(l,clamp(str*(foam*0.95+0.2*froth),0.0,0.92));`,
-  }, { bias: '0.1+0.006*vFragDepth' });
-  wake.collar = new THREE.Mesh(wake.colGeo, wake.colMat); wake.collar.frustumCulled = false; wake.collar.renderOrder = 2; scene.add(wake.collar);
+        float fD=str, fL=0.37-0.45*froth;`,
+  }, { bias: '0.1+0.006*vFragDepth', bake: true });
+  wake.collar = addFoamMesh(wake.colGeo, wake.colMat, 2);
   wake.deckGeo = attrGeo(WASH_N * 16, [['aF', 2]], idx.slice());
   wake.deckMat = waterMat({ decl: 'attribute vec2 aF; varying vec2 vF; varying vec2 vXZ;', body: 'float y=seaY(position.xz); vF=vec2(y-position.y,aF.y); vXZ=position.xz; gl_Position=projectionMatrix*viewMatrix*vec4(position.x,max(position.y+0.015,y+0.01),position.z,1.0);' }, {
     decl: 'uniform vec3 uDeep; varying vec2 vF; varying vec2 vXZ;',

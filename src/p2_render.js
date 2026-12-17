@@ -269,6 +269,7 @@ function buildOcean(rippleTex, atlasTex) {
     uDeep: { value: new THREE.Vector3(...MAP.water.deep) }, uShal: { value: new THREE.Vector3(...MAP.water.shallow) }, uSand: { value: new THREE.Vector3(...MAP.water.sand) }, uSss: { value: new THREE.Vector3(...MAP.water.sss) },
     uBerg: { value: Array.from({ length: BERG_SHOW }, () => new THREE.Vector4(1e6, 1e6, 1, 0)) },
     uHullInv: { value: hullCut.inv }, uHullDim: { value: hullCut.dim }, uHB: { value: hullCut.hb }, uSH: { value: hullCut.sh }, uHullOff: hullCut.off,
+    uFoam: { value: foamBake.rt.texture }, uFoamArea: { value: foamBake.area },
   }, U);
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
@@ -292,6 +293,8 @@ function buildOcean(rippleTex, atlasTex) {
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
+    uniform sampler2D uFoam; uniform vec3 uFoamArea;
+    ${FOAM_N_GLSL}
     varying vec3 vW; varying vec2 vP; varying float vCS;
     ${HAZE_GLSL}
     #include <logdepthbuf_pars_fragment>
@@ -359,6 +362,11 @@ function buildOcean(rippleTex, atlasTex) {
           foam+=sb*smoothstep(0.82,0.97,sin(ph)*0.5+0.5)*smoothstep(0.3,0.55,fz)*(0.4+0.6*clamp(uWind/7.0,0.0,1.0)); } }
       foam+=swirl*0.9;
       col=mix(col,light*0.9+sunL*0.15,clamp(foam,0.0,1.0)*0.85);
+      { // the boat's wake, bow wave and waterline foam, baked from above around the boat (p3_wake.js), so it lies on these very waves
+        vec2 fq=(vW.xz-uFoamArea.xy)/uFoamArea.z; vec2 mq=abs(fq);
+        if(max(mq.x,mq.y)<0.95){ vec2 fb=texture2D(uFoam,vec2(fq.x,-fq.y)*0.5+0.5).rg; float fl=1.0-fb.y;
+          float fa=clamp(fb.x*smoothstep(fl,fl+0.35,foamN(uNorm,vW.xz)),0.0,0.9)*(1.0-smoothstep(0.8,0.95,max(mq.x,mq.y)));
+          col=mix(col,uAmb*0.9+uSunCol*uSunE*max(uSun.y,0.0)*0.25,fa); } }
       col=mix(col,hazeCol(normalize(vec3(-V.x,0.0,-V.z))),hazeAmt(dist,uCam.y,vW.y));
       gl_FragColor=vec4(col,1.0);
       #include <tonemapping_fragment>

@@ -295,6 +295,7 @@ function updateVisuals(dtR) {
   updateSails(B, simT);
   updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
   updateBoatWater(B, simT, Math.min(0.1, dtR * (running ? voyage : 1)));
+  bakeFoam(lx, lz);
   // camera
   if (opt.view === 'chase') {
     camHeading += angDiff(camHeading * R2D, B.heading) * D2R * Math.min(1, dtR * 0.6);
