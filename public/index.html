@@ -98,14 +98,15 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 #hint{min-height:20px;font-size:13px;color:var(--acc);margin:2px 0 8px}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
 .btns button{font-size:13px;padding:6px 11px}
-#wx{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
-#wx[hidden]{display:none}
+#wx,#look{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
+#wx[hidden],#look[hidden]{display:none}
+.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
-#wxNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
-#wx label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span{color:var(--ink);text-align:right}
-#wx .scale{margin:-4px 0 0}
-#wxReset{width:100%;margin-top:12px;font-size:13px}
+#wxNote,#lookNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
+#wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
+#wx .scale,#look .scale{margin:-4px 0 0}
+#wxReset,#fovReset{width:100%;margin-top:12px;font-size:13px}
 #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);font:300 20px Outfit,sans-serif;text-shadow:0 1px 14px rgba(0,0,0,.7);opacity:0;transition:opacity .8s;text-align:center;white-space:nowrap}
 #toast.show{opacity:1}
 #saga{position:absolute;left:50%;top:13%;transform:translateX(-50%);width:min(620px,84vw);text-align:center;color:#f6eedc;text-shadow:0 1px 16px rgba(0,0,0,.8);opacity:0;transition:opacity 1.6s;pointer-events:none}
@@ -138,14 +139,14 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
   .btns{gap:5px;justify-content:center}.btns button{font-size:12.5px;padding:5px 8px;min-height:36px;flex:1 1 0;justify-content:center;align-items:center;white-space:nowrap}
   #tr{z-index:5}
   #toast{top:30%;font-size:15px;white-space:normal;width:86vw}
-  #wx{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
+  #wx,#look{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
 }
 @media (max-height:520px){#where{display:none}#bl{top:52px}#br{bottom:6px}#tr.open #trMore{display:grid;grid-template-columns:1fr 1fr;width:360px}#tr.open .seg{grid-column:1/-1}}
 </style>
 <div id="hud" class="off">
   <div class="panel" id="tl"><div id="clock">04:39</div><div id="where"></div></div>
   <div class="panel" id="tr"><button id="bMenu" class="mob">Menu</button><div id="trMore">
-    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
+    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
     <div class="seg" id="voy">Time<button data-v="1">1×</button><button data-v="2">2×</button><button data-v="4">4×</button><button data-v="8">8×</button></div>
     <div class="seg" id="day">Day pace<button data-d="1">real</button><button data-d="10">10×</button><button data-d="30">30×</button></div>
   </div></div>
@@ -173,6 +174,14 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <label for="wCl">Clouds <span id="lCl"></span></label><input type="range" id="wCl" min="0" max="100" step="1">
     <label for="wVis">Visibility <span id="lVis"></span></label><input type="range" id="wVis" min="2" max="60" step="1">
     <button id="wxReset">Back to this map's natural weather</button>
+  </div>
+  <div class="panel" id="look" hidden>
+    <div class="wxh"><b>Look</b><button id="lookClose">Close<kbd>L</kbd></button></div>
+    <div class="seg3" id="lookSeg"><button data-look="natural">Natural</button><button data-look="cinematic">Cinematic</button><button data-look="widescreen">Widescreen</button></div>
+    <p id="lookNote"></p>
+    <label for="fovR">Field of view <span id="lFov"></span></label><input type="range" id="fovR" min="30" max="90" step="1">
+    <div class="scale"><span>narrower</span><span>wider</span></div>
+    <button id="fovReset">Standard field of view</button>
   </div>
   <div id="toast"></div>
   <div id="saga"><b></b><span></span></div>
@@ -3870,7 +3879,8 @@ addEventListener('keydown', e => {
   if (k === 'y') toggleAutoTrim();
   if (k === 'r') cycleReef();
   if (k === 'x') toggleWeather();
-  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); }
+  if (k === 'l') toggleLook();
+  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); else if (!$('look').hidden) toggleLook(); }
   if ('1234'.includes(k) && k.length === 1) setVoyage([1, 2, 4, 8]['1234'.indexOf(k)]);
   if (k.startsWith('arrow') || k === ' ') e.preventDefault();
 });
@@ -4023,6 +4033,111 @@ function updateVisuals(dtR) {
   for (const g of glowMats) g.uniforms.uPx.value = renderer.getPixelRatio();
   updateDetail();
 }
+
+// ---------- look: optional cinematic grade (one post pass + quarter-res glow) and field of view
+// Natural renders straight to the screen as before. Cinematic renders the scene into a half-float target
+// (still tone-mapped per material, flagged like an XR target so three keeps ACES on), adds a soft
+// diffusion glow, a gentle film grade, vignette and grain; Widescreen adds 2.39:1 bars in landscape.
+const FOV0 = 55;
+const look = { mode: 'natural', fov: FOV0, ok: true, rt: null, ga: null, gb: null, bar: 0, t: 0 };
+try { Object.assign(look, JSON.parse(localStorage.getItem('openwater.look') || '{}')); } catch (e) { }
+look.ok = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
+if (!look.ok || !['natural', 'cinematic', 'widescreen'].includes(look.mode)) look.mode = 'natural';
+look.fov = Math.min(90, Math.max(30, +look.fov || FOV0));
+camera.fov = look.fov; camera.updateProjectionMatrix();
+function saveLook() { try { localStorage.setItem('openwater.look', JSON.stringify({ mode: look.mode, fov: look.fov })); } catch (e) { } }
+
+const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); postQuad.frustumCulled = false; postScene.add(postQuad);
+const POST_V = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+const postMat = (fs, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: POST_V, fragmentShader: fs, depthTest: false, depthWrite: false, toneMapped: false });
+// bright-pass + 4-tap box downsample: highlights glow strongly, the whole frame a little (diffusion filter)
+const glowDown = postMat(`
+  uniform sampler2D tSrc; uniform vec2 uPx; varying vec2 vUv;
+  vec3 tap(vec2 o){ vec3 c = texture2D(tSrc, vUv + o * uPx).rgb; float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return c * (0.06 + 1.6 * smoothstep(0.55, 1.0, l)); }
+  void main(){ gl_FragColor = vec4((tap(vec2(-1.0,-1.0)) + tap(vec2(1.0,-1.0)) + tap(vec2(-1.0,1.0)) + tap(vec2(1.0,1.0))) * 0.25, 1.0); }`,
+  { tSrc: { value: null }, uPx: { value: new THREE.Vector2() } });
+// 9-tap gaussian in 5 bilinear fetches
+const glowBlur = postMat(`
+  uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
+  void main(){ vec2 a = uDir * 1.3846, b = uDir * 3.2308;
+    vec3 c = texture2D(tSrc, vUv).rgb * 0.2270 + (texture2D(tSrc, vUv + a).rgb + texture2D(tSrc, vUv - a).rgb) * 0.3162 + (texture2D(tSrc, vUv + b).rgb + texture2D(tSrc, vUv - b).rgb) * 0.0703;
+    gl_FragColor = vec4(c, 1.0); }`,
+  { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } });
+const grade = postMat(`
+  uniform sampler2D tSrc, tGlow; uniform float uAsp, uTime, uBar, uGlow, uNight; uniform vec2 uRes; varying vec2 vUv;
+  vec3 toSRGB(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+  float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+  void main(){
+    vec2 d = vUv - 0.5; vec2 da = d * vec2(uAsp, 1.0); float r = length(da) / length(vec2(uAsp, 1.0) * 0.5);
+    vec2 ca = d * 0.0022 * r * r;                       // faint lens fringing toward the corners
+    vec3 c = vec3(texture2D(tSrc, vUv - ca).r, texture2D(tSrc, vUv).g, texture2D(tSrc, vUv + ca).b);
+    c += texture2D(tGlow, vUv).rgb * uGlow;
+    c = toSRGB(c);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(c, c * c * (3.0 - 2.0 * c), 0.42 * smoothstep(0.04, 0.3, l) * (1.0 - 0.6 * uNight)); // filmic contrast, sparing the darks
+    l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(l), c, 1.06 - 0.25 * uNight);          // a touch richer by day, calmer at night
+    vec3 sh = vec3(-0.03, 0.008, 0.04), hi = vec3(0.045, 0.014, -0.035);
+    c += sh * (1.0 - l) * (1.0 - l) + hi * l * l;        // cool shadows, warm highlights
+    c = c * 0.97 + 0.01;                                // soft film black
+    c *= mix(1.0, smoothstep(1.3, 0.2, r), 0.5 - 0.15 * uNight); // vignette
+    float g = hash(floor(gl_FragCoord.xy) + fract(uTime * 7.31) * 911.0) - 0.5;
+    c += g * 0.026 * (1.0 - 0.7 * l) * (0.35 + 0.65 * smoothstep(0.02, 0.12, l)); // grain: mid-tones and shadows, not pure black
+    float y = abs(vUv.y - 0.5) * 2.0;                    // letterbox
+    c *= 1.0 - smoothstep(1.0 - uBar - 1.5 / uRes.y, 1.0 - uBar, y);
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0); }`,
+  { tSrc: { value: null }, tGlow: { value: null }, uAsp: { value: 1 }, uTime: { value: 0 }, uBar: { value: 0 }, uGlow: { value: 0.55 }, uNight: { value: 0 }, uRes: { value: new THREE.Vector2() } });
+
+function lookTargets() {
+  const v = renderer.getDrawingBufferSize(new THREE.Vector2()), w = Math.max(1, v.x), h = Math.max(1, v.y);
+  if (!look.rt) {
+    look.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: Math.min(4, renderer.capabilities.maxSamples || 0) });
+    look.rt.texture.colorSpace = THREE.LinearSRGBColorSpace; look.rt.isXRRenderTarget = true; // three then tone-maps into it and writes this (linear) colour space
+    const o = { type: THREE.HalfFloatType, depthBuffer: false };
+    look.ga = new THREE.WebGLRenderTarget(1, 1, o); look.gb = new THREE.WebGLRenderTarget(1, 1, o);
+  }
+  if (look.rt.width !== w || look.rt.height !== h) {
+    look.rt.setSize(w, h);
+    const gw = Math.max(1, Math.round(w / 4)), gh = Math.max(1, Math.round(h / 4));
+    look.ga.setSize(gw, gh); look.gb.setSize(gw, gh);
+  }
+}
+function pass(mat, target) { postQuad.material = mat; renderer.setRenderTarget(target); renderer.render(postScene, postCam); }
+function present(dt) {
+  if (look.mode === 'natural') { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
+  lookTargets(); look.t += dt || 0.016;
+  const W = look.rt.width, H = look.rt.height, asp = W / H;
+  const barT = look.mode === 'widescreen' && asp > 1.15 ? Math.max(0, 1 - asp / 2.39) : 0;
+  look.bar += (barT - look.bar) * Math.min(1, (dt || 1) * 2.5);
+  renderer.setRenderTarget(look.rt); renderer.render(scene, camera);
+  glowDown.uniforms.tSrc.value = look.rt.texture; glowDown.uniforms.uPx.value.set(1 / W, 1 / H); pass(glowDown, look.ga);
+  const gw = look.ga.width, gh = look.ga.height, n = LOWQ ? 1 : 2;
+  for (let i = 0; i < n; i++) {
+    glowBlur.uniforms.tSrc.value = look.ga.texture; glowBlur.uniforms.uDir.value.set((i + 1) / gw, 0); pass(glowBlur, look.gb);
+    glowBlur.uniforms.tSrc.value = look.gb.texture; glowBlur.uniforms.uDir.value.set(0, (i + 1) / gh); pass(glowBlur, look.ga);
+  }
+  const u = grade.uniforms;
+  u.tSrc.value = look.rt.texture; u.tGlow.value = look.ga.texture; u.uAsp.value = asp; u.uTime.value = look.t; u.uBar.value = look.bar;
+  u.uNight.value = U.uNight.value; u.uRes.value.set(W, H);
+  pass(grade, null);
+}
+
+// ---------- look panel
+const LOOK_NAMES = { natural: 'Natural', cinematic: 'Cinematic', widescreen: 'Widescreen' };
+const fovName = f => f < 42 ? 'narrow, like a long lens' : f < 50 ? 'a little narrower' : f <= 60 ? (f === FOV0 ? 'standard' : 'close to standard') : f < 72 ? 'a little wider' : 'wide, like a wide-angle lens';
+function setLook(m) { if (!look.ok && m !== 'natural') { toast('This device cannot show the cinematic look'); return; } look.mode = m; look.bar = 0; saveLook(); syncLook(); }
+function setFov(f) { look.fov = f; camera.fov = f; camera.updateProjectionMatrix(); saveLook(); syncLook(); }
+function toggleLook() { const p = $('look'); p.hidden = !p.hidden; if (!p.hidden) { $('wx').hidden = true; syncLook(); } }
+function syncLook() {
+  document.querySelectorAll('#lookSeg button').forEach(b => { b.classList.toggle('on', b.dataset.look === look.mode); b.disabled = !look.ok && b.dataset.look !== 'natural'; });
+  $('lookNote').textContent = { natural: 'The plain picture, exactly as before.', cinematic: 'A soft film grade: gentle glow around bright light, cooler shadows, warmer highlights, a vignette and fine grain.', widescreen: 'The cinematic grade framed at 2.39:1 with black bars (only when the screen is wider than tall).' }[look.mode] + (look.ok ? '' : ' This device cannot show the cinematic looks.');
+  $('fovR').value = look.fov; $('lFov').textContent = `${look.fov}° · ${fovName(look.fov)}`;
+}
+document.querySelectorAll('#lookSeg button').forEach(b => b.onclick = () => setLook(b.dataset.look));
+$('fovR').addEventListener('input', () => { lastInput = performance.now(); setFov(+$('fovR').value); });
+$('fovReset').onclick = () => { setFov(FOV0); toast('Field of view back to standard'); };
+$('lookClose').onclick = toggleLook; $('bLook').onclick = toggleLook;
 // ---------- HUD
 let toastTimer = 0;
 function toast(s) { const t = $('toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3400); }
@@ -4148,7 +4263,7 @@ const BEAU = [[1, 'calm'], [4, 'light air'], [7, 'light breeze'], [11, 'gentle b
 const beau = k => BEAU.find(b => k < b[0])[1];
 const varName = v => v < 0.08 ? 'stays the same' : v < 0.3 ? 'steady' : v < 0.55 ? 'some shifts and gusts' : v < 0.8 ? 'shifty and gusty' : 'changes fast';
 const cloudName = c => c < 0.1 ? 'clear sky' : c < 0.35 ? 'a few clouds' : c < 0.6 ? 'partly cloudy' : c < 0.85 ? 'mostly cloudy' : 'overcast';
-function toggleWeather() { const p = $('wx'); p.hidden = !p.hidden; if (!p.hidden) syncWeather(true); }
+function toggleWeather() { const p = $('wx'); p.hidden = !p.hidden; if (!p.hidden) { $('look').hidden = true; syncWeather(true); } }
 function syncWeather(all) {
   const nat = weather.mode === 'natural';
   $('wxNat').classList.toggle('on', nat); $('wxCus').classList.toggle('on', !nat);
@@ -4346,7 +4461,7 @@ function loop(now) {
   updateMonsters(running ? dtR * voyage : dtR);
   updateHud(dtR); updateAudio(dtR);
   if (!$('chart').hidden && Math.floor(now / 500) !== Math.floor((now - dtR * 1000) / 500)) drawChart();
-  renderer.render(scene, camera);
+  present(dtR);
   requestAnimationFrame(loop);
 }
 function begin(cont) {
@@ -4401,7 +4516,7 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: () => { updateSky(true); updateVisuals(0.016); renderer.render(scene, camera); } };
+window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: () => { updateSky(true); updateVisuals(0.016); present(1); }, look, setLook, setFov };
 init();
 // ---------- wildlife: birds, dolphins, whales, fish, turtles, seals (spawned around the boat)
 const LIFE = {

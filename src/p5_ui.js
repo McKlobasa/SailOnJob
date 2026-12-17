@@ -123,7 +123,7 @@ const BEAU = [[1, 'calm'], [4, 'light air'], [7, 'light breeze'], [11, 'gentle b
 const beau = k => BEAU.find(b => k < b[0])[1];
 const varName = v => v < 0.08 ? 'stays the same' : v < 0.3 ? 'steady' : v < 0.55 ? 'some shifts and gusts' : v < 0.8 ? 'shifty and gusty' : 'changes fast';
 const cloudName = c => c < 0.1 ? 'clear sky' : c < 0.35 ? 'a few clouds' : c < 0.6 ? 'partly cloudy' : c < 0.85 ? 'mostly cloudy' : 'overcast';
-function toggleWeather() { const p = $('wx'); p.hidden = !p.hidden; if (!p.hidden) syncWeather(true); }
+function toggleWeather() { const p = $('wx'); p.hidden = !p.hidden; if (!p.hidden) { $('look').hidden = true; syncWeather(true); } }
 function syncWeather(all) {
   const nat = weather.mode === 'natural';
   $('wxNat').classList.toggle('on', nat); $('wxCus').classList.toggle('on', !nat);
@@ -321,7 +321,7 @@ function loop(now) {
   updateMonsters(running ? dtR * voyage : dtR);
   updateHud(dtR); updateAudio(dtR);
   if (!$('chart').hidden && Math.floor(now / 500) !== Math.floor((now - dtR * 1000) / 500)) drawChart();
-  renderer.render(scene, camera);
+  present(dtR);
   requestAnimationFrame(loop);
 }
 function begin(cont) {
@@ -376,5 +376,5 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: () => { updateSky(true); updateVisuals(0.016); renderer.render(scene, camera); } };
+window.__sail = { B, weather, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, wind, set Hs(v) { Hs = v; }, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: () => { updateSky(true); updateVisuals(0.016); present(1); }, look, setLook, setFov };
 init();

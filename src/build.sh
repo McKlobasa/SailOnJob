@@ -12,7 +12,7 @@ echo '</script>'
 echo '<script>'
 echo '{'
 echo "'use strict';"
-cat p1_world.js p2_render.js p2b_detail.js p3a_core.js p3b_boats.js p3c_cat.js p3_wake.js p7_myth.js p8_monsters.js p4_game.js p5_ui.js p6_life.js
+cat p1_world.js p2_render.js p2b_detail.js p3a_core.js p3b_boats.js p3c_cat.js p3_wake.js p7_myth.js p8_monsters.js p4_game.js p5b_look.js p5_ui.js p6_life.js
 echo '}'
 echo '</script>'
 echo '</body></html>'

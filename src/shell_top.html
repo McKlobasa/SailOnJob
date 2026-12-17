@@ -98,14 +98,15 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 #hint{min-height:20px;font-size:13px;color:var(--acc);margin:2px 0 8px}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
 .btns button{font-size:13px;padding:6px 11px}
-#wx{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
-#wx[hidden]{display:none}
+#wx,#look{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
+#wx[hidden],#look[hidden]{display:none}
+.seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
-#wxNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
-#wx label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span{color:var(--ink);text-align:right}
-#wx .scale{margin:-4px 0 0}
-#wxReset{width:100%;margin-top:12px;font-size:13px}
+#wxNote,#lookNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
+#wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
+#wx .scale,#look .scale{margin:-4px 0 0}
+#wxReset,#fovReset{width:100%;margin-top:12px;font-size:13px}
 #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);font:300 20px Outfit,sans-serif;text-shadow:0 1px 14px rgba(0,0,0,.7);opacity:0;transition:opacity .8s;text-align:center;white-space:nowrap}
 #toast.show{opacity:1}
 #saga{position:absolute;left:50%;top:13%;transform:translateX(-50%);width:min(620px,84vw);text-align:center;color:#f6eedc;text-shadow:0 1px 16px rgba(0,0,0,.8);opacity:0;transition:opacity 1.6s;pointer-events:none}
@@ -138,14 +139,14 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
   .btns{gap:5px;justify-content:center}.btns button{font-size:12.5px;padding:5px 8px;min-height:36px;flex:1 1 0;justify-content:center;align-items:center;white-space:nowrap}
   #tr{z-index:5}
   #toast{top:30%;font-size:15px;white-space:normal;width:86vw}
-  #wx{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
+  #wx,#look{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
 }
 @media (max-height:520px){#where{display:none}#bl{top:52px}#br{bottom:6px}#tr.open #trMore{display:grid;grid-template-columns:1fr 1fr;width:360px}#tr.open .seg{grid-column:1/-1}}
 </style>
 <div id="hud" class="off">
   <div class="panel" id="tl"><div id="clock">04:39</div><div id="where"></div></div>
   <div class="panel" id="tr"><button id="bMenu" class="mob">Menu</button><div id="trMore">
-    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
+    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
     <div class="seg" id="voy">Time<button data-v="1">1×</button><button data-v="2">2×</button><button data-v="4">4×</button><button data-v="8">8×</button></div>
     <div class="seg" id="day">Day pace<button data-d="1">real</button><button data-d="10">10×</button><button data-d="30">30×</button></div>
   </div></div>
@@ -173,6 +174,14 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <label for="wCl">Clouds <span id="lCl"></span></label><input type="range" id="wCl" min="0" max="100" step="1">
     <label for="wVis">Visibility <span id="lVis"></span></label><input type="range" id="wVis" min="2" max="60" step="1">
     <button id="wxReset">Back to this map's natural weather</button>
+  </div>
+  <div class="panel" id="look" hidden>
+    <div class="wxh"><b>Look</b><button id="lookClose">Close<kbd>L</kbd></button></div>
+    <div class="seg3" id="lookSeg"><button data-look="natural">Natural</button><button data-look="cinematic">Cinematic</button><button data-look="widescreen">Widescreen</button></div>
+    <p id="lookNote"></p>
+    <label for="fovR">Field of view <span id="lFov"></span></label><input type="range" id="fovR" min="30" max="90" step="1">
+    <div class="scale"><span>narrower</span><span>wider</span></div>
+    <button id="fovReset">Standard field of view</button>
   </div>
   <div id="toast"></div>
   <div id="saga"><b></b><span></span></div>

@@ -31,6 +31,7 @@ top-level `const`s are shared; a `const` used during `init()` must come from a f
 | `p7_myth.js` | Odyssey map static content, merged per island with `Bag`: temples, walled cities, theatres, harbours, ships, Trojan horse, episode landmarks, giant statues, smoke/mist (`softPuffs`) |
 | `p8_monsters.js` | animated monsters (all harmless): Polyphemus + Laestrygonian giants throwing boulders, Scylla's six necks, Charybdis whirlpool (shader + pull in `mythPhysics`), Sirens (+ song, autohelm lure), sea serpent |
 | `p4_game.js` | state, sky/time, boat selection, weather save/load, `build(mapId)` world rebuild, input, `physics()`, `updateVisuals()` (floating origin `O`) |
+| `p5b_look.js` | Look settings (menu → Look, key L), saved in `openwater.look`: field of view (30–90°, default 55) and `present()`, which replaces `renderer.render`. Natural renders straight to screen; Cinematic/Widescreen render into a half-float MSAA target flagged `isXRRenderTarget` (so three still tone-maps per material into linear), then a quarter-res glow (bright pass + diffusion) and one grade pass (contrast, split toning, vignette, grain, faint fringing, 2.39:1 bars in landscape for Widescreen) |
 | `p5_ui.js` | HUD, sliders, weather panel, chart (parchment style for odyssey, route + episodes), audio (`sfx`), main loop, `begin`, map/boat cards, episode banner (`sagaCheck`), `window.__sail` test hook |
 | `p6_life.js` | wildlife per map (`LIFE`): birds, dolphins, whales, fish, turtles, seals; particle `emit()` |
 
@@ -53,7 +54,7 @@ need a unique `customProgramCacheKey`.
 Headless Chrome via Playwright with SwiftShader works. Set `window.__TEST = 1` before load to stop the main loop, then
 drive it through `window.__sail`: `selectMap(id)`, `selectBoatModel(id)`, `begin(false)`, `hours` + `updateSky(true)`,
 `teleport(x, z, heading)`, `advance(seconds)` (physics only), `play(seconds, fps)` (physics + per-frame visuals, so wake/spray build up), `water()` (wake/spray/boat/camera objects), `mon(seconds)` (monsters), `cam.{yaw,pitch,dist,hy,hp}`, `toggleView()`
-(helm), `toggleChart()`, `render()`, `detail()` (finish all near-land tiles now), `depthAt(x, z)`. Map building is asynchronous: wait until the `#go` button is enabled again.
+(helm), `toggleChart()`, `render()`, `setLook(mode)`, `setFov(deg)`, `detail()` (finish all near-land tiles now), `depthAt(x, z)`. Map building is asynchronous: wait until the `#go` button is enabled again.
 Check the console for errors after a live run on each map and boat.
 
 ## Deploying

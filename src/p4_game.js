@@ -161,7 +161,8 @@ addEventListener('keydown', e => {
   if (k === 'y') toggleAutoTrim();
   if (k === 'r') cycleReef();
   if (k === 'x') toggleWeather();
-  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); }
+  if (k === 'l') toggleLook();
+  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); else if (!$('look').hidden) toggleLook(); }
   if ('1234'.includes(k) && k.length === 1) setVoyage([1, 2, 4, 8]['1234'.indexOf(k)]);
   if (k.startsWith('arrow') || k === ' ') e.preventDefault();
 });
