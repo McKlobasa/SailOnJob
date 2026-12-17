@@ -280,6 +280,7 @@ function updateVisuals(dtR) {
   ou.uR2.value.set(fract((O.z + wdx * simT * 0.3 + wdz * simT * 0.2) / 2.1), fract((O.x + wdz * simT * 0.3 - wdx * simT * 0.2) / 2.1));
   ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
   ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
+  U.uWindV.value.set(wdx, wdz, wind.base * gustAt(camera.position.x, camera.position.z), 0);
   const cl = U.uCloudOff.value; cl.set(fract(-wdx * simT * 0.00012 + 0.3) * 50, fract(-wdz * simT * 0.00012) * 50);
   // boat pose on the waves
   const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);

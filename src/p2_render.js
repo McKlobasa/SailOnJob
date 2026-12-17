@@ -68,6 +68,7 @@ const U = { // shared uniforms
   uAmb: { value: new THREE.Vector3() }, uZen: { value: new THREE.Vector3() }, uNight: { value: 0 }, uTime: { value: 0 },
   uFogD: { value: 1 / 19000 }, uCam: { value: new THREE.Vector3() }, uSunE: { value: 5 },
   uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.58 }, uCloudK: { value: 0.6 }, uCloudB: { value: 1 },
+  uWindV: { value: new THREE.Vector4(0, 1, 4, 0) }, // xy: where the wind blows to, z: speed m/s (trees sway, wet shore run-up)
 };
 // cloud layer: one fbm field seen from the camera on the dome, reflected by the sea (sky cube) and casting soft
 // shadows (CLOUD_H up, along the sun). Haze: sky-coloured aerial perspective, thinner with height, with a warm glow toward the sun.
@@ -188,6 +189,38 @@ function patch(mat, extra) {
   };
   return mat;
 }
+// trees bend with the wind: a steady lean downwind that breathes with slow gust bands rolling across the island, plus a
+// small sway. p = a stable island-local point (phase), h = metres above the ground, k = springiness
+const SWAY_GLSL = `uniform vec4 uWindV; uniform float uTime;
+vec2 sway(vec2 p, float h, float k){
+  float w=clamp(uWindV.z,0.0,15.0), a=h*h*w*0.00026*k;
+  float g=0.6+0.4*sin(dot(p,uWindV.xy)*0.02-uTime*0.02*w);
+  float s=0.6*sin(uTime*1.6+p.x*0.07+p.y*0.05)+0.4*sin(uTime*2.7+p.x*0.05-p.y*0.08);
+  return uWindV.xy*a*(g+0.35*s)+vec2(-uWindV.y,uWindV.x)*a*0.18*sin(uTime*2.1+p.y*0.09-p.x*0.04); }`;
+// rim light: looking toward a low sun, grazing land and foliage catch a warm edge (trees glow more: light through leaves)
+function rimLight(sh, k, p) {
+  sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', `
+    { vec3 vdR=normalize(vWP-cameraPosition), nR=inverseTransformDirection(normal,viewMatrix);
+      float bk=pow(max(dot(vdR,uSun),0.0),2.5), rim=pow(1.0-abs(dot(nR,vdR)),${p});
+      reflectedLight.directDiffuse+=uSunCol*uSunE*vCS*bk*rim*${k}*diffuseColor.rgb; }
+    #include <aomap_fragment>`);
+}
+// tree materials: wind sway (instanced; abs = height from the world y, for palms whose trunk and crown are separate
+// instances) and rim light; h0 = metres added to the height, k = springiness, frond = flutter of palm leaves
+function treeExtra(key, o = {}) {
+  return [sh => {
+    sh.uniforms.uWindV = U.uWindV; sh.uniforms.uTime = U.uTime;
+    sh.vertexShader = SWAY_GLSL + '\n' + sh.vertexShader.replace('wPos=modelMatrix*wPos;', `wPos=modelMatrix*wPos;
+      #ifdef USE_INSTANCING
+      { vec2 sp=instanceMatrix[3].xz; float sh=${o.abs ? 'max(wPos.y-2.0,0.0)' : 'max(position.y,0.0)*length(instanceMatrix[1].xyz)'};
+        wPos.xz+=sway(sp,sh,${(o.k || 1).toFixed(2)});
+        ${o.frond ? 'wPos.y+=length(position.xz)*0.0045*clamp(uWindV.z,0.0,15.0)*sin(uTime*3.3+dot(position.xz,vec2(0.9,0.7))+sp.x);' : ''} }
+      #endif
+      `);
+    rimLight(sh, o.rim || '1.0', '2.0');
+  }, () => key];
+}
+const patchTree = (mat, key, o) => { const [ex, ck] = treeExtra(key, o); patch(mat, ex); mat.customProgramCacheKey = ck; return mat; };
 
 // ---------- ripple normal map (tiling, mipmapped) + foam noise in B
 function makeRippleTex(rng) {
@@ -396,8 +429,16 @@ function terrainColor(style, I, h, ny, x, z) {
   g = mix3(g, GK ? [0.86, 0.8, 0.66] : [0.8, 0.77, 0.69], smooth(2.2, 1.2, h) * smooth(0.82, 0.9, ny)); // beach
   return srgb(g[0] + v2 * 0.03, g[1] + v2 * 0.03, g[2] + v2 * 0.02);
 }
+// large-scale colour drift across the archipelago (km-sized): greener and lusher here, drier and more golden there, so
+// no two hillsides or islands share one tint. x, z island-local. Multipliers, used for ground and trees alike.
+function tintAt(I, x, z) {
+  const t = Math.max(-1, Math.min(1, fbm((I.x + x) / 3400, (I.z + z) / 3400, 913, 3) * 1.7 + 0.5 * (clFr(I.seed * 0.618) - 0.5)));
+  return t > 0 ? [1 - 0.09 * t, 1 + 0.035 * t, 1 - 0.01 * t] : [1 - 0.07 * t, 1 - 0.005 * t, 1 + 0.13 * t];
+}
 function islandColor(style, I, h, ny, x, z) { // terrain colour, darkened where the shore is wet
   const c = terrainColor(style, I, h, ny, x, z), f = smooth(-3, 0.3, h), wet = style === 'tropic' ? srgb(0.6, 0.58, 0.5) : [0.18, 0.2, 0.17];
+  const tn = tintAt(I, x, z), w = c[2] > c[0] * 1.02 ? 0.2 : 0.5 + 0.5 * Math.max(0, Math.min(1, 3 * (c[1] - 0.9 * Math.max(c[0], c[2])) / (c[1] + 1e-4))); // snow and ice barely
+  for (let i = 0; i < 3; i++) c[i] *= 1 + (tn[i] - 1) * w;
   return [lerp(wet[0], c[0], f), lerp(wet[1], c[1], f), lerp(wet[2], c[2], f)];
 }
 const ICO = (() => { // unit icosahedron, outward-facing
@@ -470,6 +511,37 @@ const TREES_FAR = { // a trunk and one crown lobe, for islands far away
   cypress: () => treeGeo(38, t => { t.lobe(0, 0.5, 0, 0.12, 0.5, 0.12, srgb(0.12, 0.19, 0.09), [0, 0.5, 0, 0, 1]); }),
   olive: () => treeGeo(42, t => { t.trunk(-0.1, 0.4, 0.06, 0.04); t.lobe(0.04, 0.62, 0, 0.45, 0.28, 0.45, srgb(0.36, 0.4, 0.27), [0, 0.62, 0, 0.35, 0.95]); }),
 };
+// impostors for far forests: one camera-facing card per tree (2 triangles instead of ~30), the crown drawn in the shader
+// as a lumpy disc with a rounded fake normal; [half width, bottom, top, crown colour]. Cheap enough to keep every tree.
+const TREES_IMP = { broad: [0.43, 0.24, 1.0, [0.2, 0.29, 0.11]], pine: [0.42, 0.66, 1.0, [0.16, 0.25, 0.12]], cypress: [0.13, 0.0, 1.0, [0.12, 0.19, 0.09]], olive: [0.46, 0.3, 0.95, [0.36, 0.4, 0.27]] };
+function impGeo(sp) {
+  const [w, y0, y1, c] = TREES_IMP[sp], k = srgb(...c).map(v => v * 0.82), g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-w, y0, 0, w, y0, 0, w, y1, 0, -w, y1, 0], 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  g.setAttribute('aQ', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute([...k, ...k, ...k, ...k], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
+  return g;
+}
+let IMP_MAT = null;
+function impMaterial() {
+  const m = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }), sh => {
+    sh.vertexShader = 'attribute vec2 aQ; varying vec2 vQ; varying float vSd;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(0.0, position.y, 0.0); vQ = aQ; vSd = 0.0;') // a point on the trunk axis...
+      .replace('#include <normal_vertex>', 'vNormal = normalize(vec3((aQ.x - 0.5) * 1.6, (aQ.y - 0.5) * 0.9 + 0.35, 0.75));') // view space: a rounded crown
+      .replace('vec4 mvPosition=viewMatrix*wPos;', `vec4 mvPosition=viewMatrix*wPos; // ...pushed sideways in view space
+        #ifdef USE_INSTANCING
+          mvPosition.x+=position.x*length(instanceMatrix[0].xyz); vSd=fract(instanceMatrix[3].x*0.37+instanceMatrix[3].z*0.61);
+        #endif
+        `);
+    sh.fragmentShader = 'varying vec2 vQ; varying float vSd;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { vec2 c=vQ*2.0-1.0; float a=atan(c.y,c.x);
+        if(length(c)>0.84+0.09*sin(a*5.0+vSd*40.0)+0.06*sin(a*8.0-vSd*25.0)) discard;
+        diffuseColor.rgb*=0.68+0.42*vQ.y; }`);
+    rimLight(sh, '1.0', '2.0');
+  });
+  m.customProgramCacheKey = () => 'treeImp';
+  return m;
+}
 function forestAt(I, x, z) { // 0..1 woodland (same field as the forest-floor colour)
   const fth = MAP.style === 'greek' ? 0.05 * (2 - (I.forest || 1)) : -0.05;
   return smooth(fth - 0.08, fth + 0.08, fbm(x / 260, z / 260, I.seed + 300, 4));
@@ -482,7 +554,7 @@ function treeKind(I, x, z, h, d, r) { // pines along the coast and in big stands
 }
 const TREE_TINT = { broad: [0.75, 0.5], pine: [0.8, 0.35], cypress: [0.8, 0.3], olive: [0.85, 0.25] }, TREE_SIZE = { broad: [6, 11], pine: [9, 16], cypress: [9, 17], olive: [4, 7] }, TREE_WIDE = { broad: [0.9, 1.25], pine: [0.75, 1.1], cypress: [0.85, 1.15], olive: [1.1, 1.45] };
 const TREE_GEO = {};
-const treeGeoOf = (k, far) => TREE_GEO[k + far] || (TREE_GEO[k + far] = (far ? TREES_FAR : TREES)[k]());
+const treeGeoOf = (k, far) => TREE_GEO[k + far] || (TREE_GEO[k + far] = far === 'i' ? impGeo(k) : (far ? TREES_FAR : TREES)[k]());
 function palmGeos() {
   const tr = new THREE.CylinderGeometry(0.17, 0.27, 1, 7, 8); tr.translate(0, 0.5, 0);
   const P = tr.attributes.position; for (let k = 0; k < P.count; k++) { const y = P.getY(k); P.setX(k, P.getX(k) + 1.4 * y * y); }
@@ -532,14 +604,37 @@ function canopyApply(I, cols) { // ground under woods darker (sun and sky both b
   for (let k = 0; k < C.length; k++) { if (!C[k]) continue; const f = 1 - 0.32 * smooth(0, 1.6, C[k] * 676 / (I.st * I.st)); A[k] *= f; cols[k * 3] *= f; cols[k * 3 + 1] *= f; cols[k * 3 + 2] *= f; }
   I.can = null;
 }
+// village walls: windows from the instance's size (unit box scaled per house). Dark glass by day; from dusk about half of
+// them glow warm, a different set per house and side.
+function windowExtra(sh) {
+  sh.vertexShader = 'varying vec3 vBx, vBn; varying vec4 vBs;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+    vBx = position; vBn = normal; vBs = vec4(1.0);
+    #ifdef USE_INSTANCING
+      vBs = vec4(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz), fract(instanceMatrix[3].x * 0.71 + instanceMatrix[3].z * 0.37));
+      vBx = position * vBs.xyz;
+    #endif`);
+  sh.fragmentShader = 'varying vec3 vBx, vBn; varying vec4 vBs;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+    if (abs(vBn.y) < 0.5) {
+      bool ax = abs(vBn.x) > 0.5; float u = ax ? vBx.z : vBx.x, hw = 0.5 * (ax ? vBs.z : vBs.x);
+      vec2 cl = vec2(u / 2.6 + 0.5, (vBx.y - 1.0) / 2.8), id = floor(cl), f = fract(cl); // 2.6 m bays, 2.8 m storeys (the wall starts 1 m underground)
+      float win = step(abs(f.x - 0.5), 0.17) * step(0.36, f.y) * step(f.y, 0.76) * step(abs(id.x) * 2.6 + 0.75, hw) * step((id.y + 0.8) * 2.8 + 1.0, vBs.y - 0.4) * step(0.0, id.y);
+      vec2 hk = id + vec2(vBs.w * 91.7 + (ax ? 3.1 : 0.0) + sign(ax ? vBn.x : vBn.z) * 7.3, vBs.w * 13.1);
+      float lit = step(0.5, fract(sin(dot(hk, vec2(12.9898, 78.233))) * 43758.5453));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.03, 0.035), win * 0.92); roughnessFactor = mix(roughnessFactor, 0.18, win);
+      totalEmissiveRadiance += win * lit * vec3(1.0, 0.5, 0.18) * 0.04 * (1.0 - smoothstep(-0.05, 0.07, uSun.y));
+    }`);
+}
+const windowWalls = m => { m.customProgramCacheKey = () => 'walls'; return m; };
 function buildIslands(rng) {
   const style = MAP.style, AN = ISL.length, atlas = new Uint8Array(AN * 128 * 128 * 4);
-  const terrainMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: style === 'arctic' ? 0.8 : 0.95, metalness: 0 }));
-  const leafMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }));
-  const treeMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
-  const frondMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.85, side: THREE.DoubleSide }));
-  const trunkMat = patch(new THREE.MeshStandardMaterial({ color: 0x6b5843, roughness: 0.95 }));
-  const wallMat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }));
+  landStyle(style);
+  const terrainMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: style === 'arctic' ? 0.8 : 0.95, metalness: 0 }), sh => landExtra(sh, false));
+  terrainMat.customProgramCacheKey = () => 'land';
+  const treeMat = patchTree(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }), 'tree');
+  const frondMat = patchTree(new THREE.MeshStandardMaterial({ roughness: 0.85, side: THREE.DoubleSide }), 'palmC', { abs: 1, frond: 1, rim: '1.0' });
+  const trunkMat = patchTree(new THREE.MeshStandardMaterial({ color: 0x6b5843, roughness: 0.95 }), 'palmT', { abs: 1, rim: '0.25' });
+  const wallMat = windowWalls(patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), windowExtra));
+  IMP_MAT = IMP_MAT || impMaterial();
   const roofMat = patch(new THREE.MeshStandardMaterial({ color: { med: 0xa8553a, arctic: 0x2a2c2f, tropic: 0x9c8455, greek: 0xa8553a }[style], roughness: 0.85, flatShading: true }));
   const blob = new THREE.IcosahedronGeometry(1, 1), cone = new THREE.ConeGeometry(1, 1, 6); cone.translate(0, 0.5, 0); blob.translate(0, 0.6, 0);
   const box = new THREE.BoxGeometry(1, 1, 1); box.translate(0, 0.5, 0);
@@ -593,11 +688,11 @@ function buildIslands(rng) {
       for (const sp in L) {
         const list = L[sp]; if (!list.length) continue;
         const m = new THREE.InstancedMesh(treeGeoOf(sp, ''), treeMat, list.length);
-        (I.trees || (I.trees = [])).push({ m, sp, n: list.length }); // treeLod() swaps in the far geometry and thins far forests (instances are in random order)
+        (I.trees || (I.trees = [])).push({ m, sp, n: list.length, mat: treeMat }); // treeLod() swaps in the far geometry and thins far forests (instances are in random order)
         list.forEach(([x, h, z], k) => {
           const H = lerp(size[sp][0], size[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(wide[sp][0], wide[sp][1], rng());
           q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W * (0.9 + rng() * 0.2)));
-          const [t0, tr] = tint[sp], t = (t0 + rng() * tr) * (0.55 + 0.45 * aoAt(I, x, z)), w = (rng() - 0.5) * 0.25; m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w), t, t * (1 - w * 0.6)));
+          const [t0, tr] = tint[sp], t = (t0 + rng() * tr) * (0.55 + 0.45 * aoAt(I, x, z)), w = (rng() - 0.5) * 0.25, tn = tintAt(I, x, z); m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w) * tn[0], t * tn[1], t * (1 - w * 0.6) * tn[2]));
           canopyAdd(I, x, z, W * W / 60);
         });
         m.frustumCulled = false; grp.add(m);
@@ -619,14 +714,14 @@ function buildIslands(rng) {
         m4.compose(v.set(x, h - 0.3, z), q, sc.set(1, H, 1)); pt.setMatrixAt(k, m4);
         const ox = Math.cos(a) * 1.4, oz = -Math.sin(a) * 1.4, s = 0.8 + rng() * 0.4;
         q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x + ox, h - 0.3 + H, z + oz), q, sc.set(s, s, s)); pc.setMatrixAt(k, m4);
-        const t = rng(), o = 0.55 + 0.45 * aoAt(I, x, z); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace).multiplyScalar(o); pc.setColorAt(k, col); canopyAdd(I, x, z, 0.5);
+        const t = rng(), o = 0.55 + 0.45 * aoAt(I, x, z), tn = tintAt(I, x, z); col.setRGB(lerp(0.13, 0.28, t), lerp(0.3, 0.4, t), lerp(0.08, 0.1, t), THREE.SRGBColorSpace).multiplyScalar(o); col.r *= tn[0]; col.g *= tn[1]; col.b *= tn[2]; pc.setColorAt(k, col); canopyAdd(I, x, z, 0.5);
       });
       const tb = new THREE.InstancedMesh(treeGeoOf('broad', ''), treeMat, Math.max(1, bush.length)); tb.count = bush.length;
       bush.forEach(([x, h, z], k) => {
         const H = 8 + rng() * 9, W = H * (1 + rng() * 0.4); q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W)); tb.setMatrixAt(k, m4);
-        const t = (0.75 + rng() * 0.45) * (0.55 + 0.45 * aoAt(I, x, z)), w = rng(); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w), t * lerp(1.15, 1.35, w), t * 0.6)); canopyAdd(I, x, z, W * W / 60);
+        const t = (0.75 + rng() * 0.45) * (0.55 + 0.45 * aoAt(I, x, z)), w = rng(), tn = tintAt(I, x, z); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w) * tn[0], t * lerp(1.15, 1.35, w) * tn[1], t * 0.6 * tn[2])); canopyAdd(I, x, z, W * W / 60);
       });
-      I.trees = [{ m: tb, sp: 'broad', n: bush.length }];
+      I.trees = [{ m: tb, sp: 'broad', n: bush.length, mat: treeMat }];
       [pt, pc, tb].forEach(m => { m.frustumCulled = false; grp.add(m); });
     }
     canopyApply(I, cols);
