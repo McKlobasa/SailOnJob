@@ -108,7 +108,14 @@ function updateHud(dtR) {
   else if (B.aground) h = 'Aground — steer for deeper water';
   else if (aa < 30 && B.u < 0.9) h = 'In irons — steer away from the wind';
   else if (BOAT.cat && Math.abs(B.heel) > 14 * D2R) h = 'Hull flying high — ease the main (S) before she goes over';
+  else if (BOAT.foil && B.splash > 0) h = 'Back in the water — the crew is getting her going again';
+  else if (BOAT.foil && B.fh > 0.6 && B.load > 0.93) h = 'On the edge of the foil — ease the main (S)';
   else if (Math.abs(B.heel) > 30 * D2R) h = 'Heeling hard — ease the main or reef (R)';
+  else if (BOAT.foil && B.fh > 0.9) h = `Foiling ${opt.autoTrim ? '— sails trimming themselves' : ''}`;
+  else if (BOAT.foil && B.fh > 0.05) h = 'Lifting onto the foil…';
+  else if (BOAT.foil && B.u > 2 && aa > 40 && aa < 125 && B.lift > 0.3) h = `Building speed to take off (${(Math.max(0, B.u) * kn).toFixed(0)}/${(BOAT.foil.to * kn).toFixed(0)} kn)`;
+  else if (BOAT.foil && B.u > 1 && wind.tws * kn < 9) h = 'Too light to fly — she needs about 9 kn of wind';
+  else if (BOAT.foil && B.u > 1 && (aa <= 40 || aa >= 125)) h = 'Bear away onto a reach to get up on the foil';
   else if (opt.autoTrim) h = 'Sails trimming themselves';
   else if (opt.hints && B.mainAoA < 4 && B.main > 0.01) h = 'Main is luffing — sheet in (W)';
   else if (opt.hints && B.mainAoA > 30 && B.main < 0.97) h = 'Main is stalled — ease out (S)';
@@ -251,6 +258,9 @@ function initAudio() {
     A.windF = filt('bandpass', 600, 0.5); A.wind = gain(0); chain(src(1), A.windF, A.wind, A.master);
     A.whistF = filt('bandpass', 1900, 9); A.whist = gain(0); chain(src(1.2), A.whistF, A.whist, A.master);
     A.waterF = filt('lowpass', 600, 0.7); A.water = gain(0); chain(src(0.75), A.waterF, A.water, A.master);
+    // a foiler in flight: the foils' hum (a tone that rises with speed) over the hiss of the struts cutting the water
+    A.foil = gain(0); A.foilO = ctx.createOscillator(); A.foilO.type = 'triangle'; A.foilO.frequency.value = 200; A.foilF = filt('bandpass', 400, 6);
+    chain(A.foilO, A.foilF, A.foil, A.master); A.foilO.start(); A.foilH = gain(0); chain(src(1.6), filt('highpass', 2200, 0.6), A.foilH, A.master);
     A.sea = gain(0.06); chain(src(0.5), filt('lowpass', 360, 0.5), A.sea, A.master);
     A.surf = gain(0); chain(src(0.6), filt('lowpass', 1000, 0.4), A.surf, A.master);
     A.rain = gain(0); chain(src(1.7), filt('highpass', 1500, 0.5), filt('lowpass', 6500, 0.4), A.rain, A.master); // rain hiss on the sea and the sails
@@ -294,7 +304,10 @@ function updateAudio(dtR) {
   st(A.wind.gain, Math.min(0.55, 0.025 + Math.pow(aws / 11, 2) * 0.32)); st(A.windF.frequency, 320 + aws * 60, 0.5);
   st(A.whist.gain, smooth(7, 15, aws) * 0.045); st(A.whistF.frequency, 1500 + aws * 60, 0.8);
   const sp = Math.max(0, B.u);
-  st(A.water.gain, Math.min(0.42, sp / 4 * 0.32) * (0.7 + 0.3 * Math.sin(simT * 1.4) * Math.sin(simT * 0.37 + 1))); st(A.waterF.frequency, 380 + sp * 260, 0.4);
+  const fly = BOAT.foil ? B.fh : 0;
+  st(A.water.gain, Math.min(0.42, sp / 4 * 0.32) * (0.7 + 0.3 * Math.sin(simT * 1.4) * Math.sin(simT * 0.37 + 1)) * (1 - 0.8 * fly));
+  st(A.foil.gain, fly * smooth(6, 16, sp) * 0.035, 0.6); st(A.foilO.frequency, 140 + sp * 11, 0.8); st(A.foilF.frequency, 280 + sp * 22, 0.8);
+  st(A.foilH.gain, fly * smooth(5, 20, sp) * 0.05, 0.6); st(A.waterF.frequency, 380 + sp * 260, 0.4);
   st(A.sea.gain, 0.05 + Hs * 0.04);
   st(A.rain.gain, U.uRain.value * 0.16, 1.5); st(A.rainL.gain, U.uRain.value * 0.07, 1.5);
   const luff = Math.max(1 - smooth(-1, 6, B.mainAoA), (1 - smooth(0, 6, B.jibAoA + 3)) * 0.8) * Math.min(1, aws / 4);

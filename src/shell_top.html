@@ -40,7 +40,8 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 #intro{overflow:auto}
 
 #maps,#boats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 auto 18px;max-width:880px}
-@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}}
+#boats{grid-template-columns:repeat(5,minmax(0,1fr));max-width:1040px}
+@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}#boats button:last-child{grid-column:span 2}}
 #maps button,#boats button{border-radius:16px;text-align:left;padding:12px 14px;background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;gap:3px}
 #maps button b,#boats button b{font-weight:500;font-size:16px}#maps button span,#boats button span{font-size:13px;color:#c5d3da;line-height:1.3}
 #maps button.on,#boats button.on{border-color:rgba(255,179,107,.85);background:rgba(255,179,107,.18)}
@@ -53,7 +54,7 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 #cont{background:rgba(255,255,255,.1);border-color:var(--line)}
 #status{margin-top:14px;font-size:13px;color:var(--dim)}
 @media(max-height:860px){#intro h1{font-size:50px;margin-bottom:8px}#intro p{margin-bottom:12px;font-size:15.5px}.keys{font-size:12.5px;gap:2px 18px;padding:10px 16px;margin-bottom:14px}#maps,#boats{margin-bottom:10px}#maps button,#boats button{padding:9px 12px}}
-@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}.keys{display:none}#intro h1{font-size:44px}}
+@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}#boats button:last-child{grid-column:auto}.keys{display:none}#intro h1{font-size:44px}}
 </style>
 <div id="intro"><div class="card">
   <h1>Open water</h1>

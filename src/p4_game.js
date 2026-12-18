@@ -86,13 +86,14 @@ const BOAT_INFO = {
   jclass: { name: 'J-class sloop', short: '40 m 1930s racing legend. Fast, heavy, slow to turn.' },
   garcia: { name: 'Aluminium explorer 45', short: 'Expedition yacht in the Garcia style. Tough, shallow draft, made for ice.' },
   cat: { name: 'Racing cat 17', short: 'Tiny, light twin-hull racer. Very fast, flies a hull in a breeze, can capsize.' },
+  ac75: { name: 'AC75 foiler', short: '75 ft foiling race boat. Lifts onto her foils in a breeze and flies at 30–45 kn.' },
 };
 let BOAT_ID = 'cruiser';
 function selectBoatModel(id) {
   setBoatModel(id); BOAT_ID = BT.id;
   const sh = BT.shadow; Object.assign(sunLight.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh, near: 1, far: sh * 8 }); sunLight.shadow.camera.updateProjectionMatrix();
   cam.dist = BT.cam.dist; resetWake();
-  Object.assign(B, { main: BOAT.cat ? 1 : 0.5, jib: BOAT.cat ? 1 : 0.5, reef: 0, boom: 0, jibAng: 0, heel: 0, heelRate: 0, capsized: false, capT: 0, fly: 0, crewX: 0 });
+  Object.assign(B, { main: BOAT.cat ? 1 : 0.5, jib: BOAT.cat ? 1 : 0.5, reef: 0, boom: 0, jibAng: 0, heel: 0, heelRate: 0, capsized: false, capT: 0, fly: 0, crewX: 0, arm: [0, 0], lift: 0, fh: 0, splash: 0, load: 0 });
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
 // ---------- weather settings
@@ -231,12 +232,12 @@ function toggleView() { opt.view = opt.view === 'chase' ? 'helm' : 'chase'; came
 function toggleHud() { opt.hud = !opt.hud; $('hud').classList.toggle('off', !opt.hud); $('bShow').hidden = opt.hud; $('tr').classList.remove('open'); }
 function toggleHelm() { opt.helm = !opt.helm; opt.helmTarget = B.heading; toast(opt.helm ? `Autohelm holding ${Math.round(B.heading)}° — A/D to adjust` : 'Autohelm off — you have the helm'); syncButtons(); }
 function toggleAutoTrim() { opt.autoTrim = !opt.autoTrim; toast(opt.autoTrim ? 'Sails trim themselves' : 'You are trimming the sails'); syncButtons(); }
-function cycleReef() { B.reef = (B.reef + 1) % 3; toast(['Full sail', 'One reef in', 'Two reefs in'][B.reef]); syncButtons(); }
+function cycleReef() { B.reef = (B.reef + 1) % 3; toast((BOAT.foil ? ['Big jib (J1), main full power', 'Mid jib (J2), main flattened', 'Small jib (J3), main twisted off'] : ['Full sail', 'One reef in', 'Two reefs in'])[B.reef]); syncButtons(); }
 function setVoyage(v) { voyage = v; syncButtons(); toast(v === 1 ? 'Real time' : `Time passes ${v}× faster`); }
 
 // ---------- physics step
 const kn = 1.94384;
-let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0, catEase = 0;
+let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0, catEase = 0, foilEase = 0;
 function physics(dt) {
   // steering
   const steer = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
@@ -261,6 +262,12 @@ function physics(dt) {
       catEase = Math.max(0, Math.min(1.2, catEase + (h - tg) * 2 * dt - (h < 0.03 ? 0.15 * dt : 0)));
       const ex = catEase + Math.max(0, (h - tg) / 0.25 + hr * 0.6);
       tm = Math.min(1, mt + ex); tj = Math.min(1, jt + Math.max(0, ex - 0.8)); km = 5; kj = 2;
+    } else if (BOAT.foil) { // the trimmers play the main (twist and traveller) to hold a few degrees of heel: any more and she
+      // would roll off her foil. Heel and its rate are measured to leeward.
+      const lw = B.awa >= 0 ? -1 : 1, hl = B.heel * lw, hr = B.heelRate * lw, tg = 0.1 - 0.045 * B.fh;
+      foilEase = Math.max(0, Math.min(1.2, foilEase + (hl - tg) * 3 * dt - (hl < tg * 0.4 ? 0.1 * dt : 0)));
+      const ex = foilEase + Math.max(0, (hl - tg) / 0.12 + hr * 0.4);
+      tm = Math.min(1, mt + ex); tj = Math.min(1, jt + Math.max(0, ex - 0.6)); km = 4; kj = 2;
     }
     B.main += (tm - B.main) * Math.min(1, dt * km); B.jib += (tj - B.jib) * Math.min(1, dt * kj);
   }
@@ -268,8 +275,13 @@ function physics(dt) {
   const lx = B.x - O.x, lz = B.z - O.z;
   const tws = wind.base * gustAt(lx, lz), a = wind.from * D2R;
   wind.tws = tws; wind.vx = -Math.sin(a) * tws; wind.vz = Math.cos(a) * tws;
-  const wasCap = B.capsized, wasFly = B.fly > 0.5;
+  const wasCap = B.capsized, wasFly = B.fly > 0.5, wasFoil = B.fh > 0.9, wasSplash = B.splash > 0;
   stepBoat(B, wind, dt, depthAt);
+  if (BOAT.foil) {
+    if (B.splash > 0 && !wasSplash) { toast('Splashdown! She heeled off her foil. Ease the main (S) and build speed again'); sfx.thump(); if (opt.sound) sfx.splash(0.6); }
+    else if (B.fh > 0.9 && !wasFoil && simT - (B.foilToast || -99) > 60) { B.foilToast = simT; toast('Up on the foil — flying'); }
+    else if (B.fh < 0.5 && wasFoil && B.splash <= 0 && simT - (B.landToast || -99) > 60) { B.landToast = simT; toast('Off the foil — bear away onto a reach to take off again'); }
+  }
   if (BOAT.cat) {
     if (B.capsized && !wasCap) { toast('Capsized! The crew will right her in a moment'); sfx.thump(); if (opt.sound) sfx.splash(0.5); }
     else if (wasCap && !B.capsized) toast('Back on her feet. Sheet in gently');
@@ -335,13 +347,18 @@ function updateVisuals(dtR) {
   const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);
   const hp = waveH(lx - rx * HB, lz - rz * HB), hst = waveH(lx + rx * HB, lz + rz * HB);
   const k = 1 - Math.exp(-dtR * voyage * 2.2), k2 = 1 - Math.exp(-dtR * voyage * 3.5);
-  pose.y = lerp(pose.y, (hb + hs + hp + hst) / 4 - 0.05, k2);
-  pose.pitch = lerp(pose.pitch, Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4), k);
-  pose.roll = lerp(pose.roll, Math.atan2(hp - hst, 2 * HB) * 0.8, k);
+  // a foiler in flight: the flight control holds the hull at ride height over the mean sea (following only the long
+  // swell), level, a touch bow-up; the chop passes under her
+  const fl = BOAT.foil ? smooth(0, 1, B.fh) : 0, mean = (hb + hs + hp + hst) / 4;
+  pose.sea = pose.sea === undefined ? mean : lerp(pose.sea, mean, 1 - Math.exp(-dtR * voyage * 0.5));
+  pose.y = lerp(pose.y, lerp(mean - 0.05, pose.sea + (BOAT.foil ? BOAT.foil.ride : 0), fl), k2 * (1 - 0.7 * fl));
+  pose.pitch = lerp(pose.pitch, (Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4)) * (1 - 0.85 * fl) + fl * 0.012, k);
+  pose.roll = lerp(pose.roll, Math.atan2(hp - hst, 2 * HB) * 0.8 * (1 - 0.9 * fl), k);
   boat.position.set(lx, pose.y + (BT.heelY ? BT.heelY(B.heel) : 0), lz); // a cat pivots on its leeward hull, so heeling lifts the platform
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);
-  updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
+  if (BT.wakeAt) { const w = BT.wakeAt(B); updateWake(B, simT, lx + rx * w.x - fx * w.z, lz + rz * w.x - fz * w.z, w.tw, w.k, w.ws); }
+  else updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
   updateBoatWater(B, simT, Math.min(0.1, dtR * (running ? voyage : 1)));
   bakeFoam(lx, lz);
   // camera

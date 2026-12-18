@@ -609,7 +609,7 @@ function updateFlag(F, b, t) {
 // ---------- rig: mast, spreaders, wires, boom, sails with telltales, sheets, windex
 function buildRig(R) {
   const S = R.scale || 1, W = (a, b, r = 0.0055 * S) => rod([a.x, a.y, a.z], [b.x, b.y, b.z], r, M.wire);
-  const mg = new THREE.CylinderGeometry(R.mastR * 0.78, R.mastR, R.top - R.base, 16); mg.scale(0.68, 1, 1);
+  const mg = new THREE.CylinderGeometry(R.mastR * 0.78, R.mastR, R.top - R.base, 16); mg.scale(R.mastX || 0.68, 1, 1);
   const mast = mesh(mg, R.mastMat || M.alu); mast.position.set(0, (R.top + R.base) / 2, R.mastZ);
   box(0.12 * S, 0.14 * S, 0.36 * S, M.alu, 0, R.top + 0.04 * S, R.mastZ + 0.06 * S);
   const spr = (k, s) => V(s * R.spreaders[k].half, R.spreaders[k].y, R.mastZ + R.spreaders[k].sweep);
@@ -639,11 +639,13 @@ function buildRig(R) {
   const runners = R.runners ? [new THREE.Mesh(CYL, M.stay), new THREE.Mesh(CYL, M.stay)] : null; if (runners) runners.forEach(m => yacht.add(m));
   // boom
   const mainPivot = new THREE.Group(); mainPivot.position.set(0, 0, R.mastZ); yacht.add(mainPivot);
-  const bg = new THREE.CylinderGeometry(R.boomR, R.boomR, R.boomLen, 14); bg.scale(0.7, 1, 1); bg.rotateX(Math.PI / 2);
-  mesh(bg, R.boomMat || M.alu, mainPivot).position.set(0, R.boomY, R.boomLen / 2 + 0.08 * S);
-  box(0.09 * S, 0.1 * S, 0.12 * S, M.dark, 0, R.boomY, 0.1 * S, mainPivot);
-  box(0.07 * S, 0.13 * S, 0.1 * S, M.dark, 0, R.boomY, R.boomLen + 0.08 * S, mainPivot);
-  rod([0, R.base + 0.12 * S, 0.12 * S], [0, R.boomY - 0.06 * S, R.boomLen * 0.23], 0.024 * S, M.alu, mainPivot, true);
+  if (!R.noBoom) { // (a deck-sweeper main has no boom: its foot runs just over the deck)
+    const bg = new THREE.CylinderGeometry(R.boomR, R.boomR, R.boomLen, 14); bg.scale(0.7, 1, 1); bg.rotateX(Math.PI / 2);
+    mesh(bg, R.boomMat || M.alu, mainPivot).position.set(0, R.boomY, R.boomLen / 2 + 0.08 * S);
+    box(0.09 * S, 0.1 * S, 0.12 * S, M.dark, 0, R.boomY, 0.1 * S, mainPivot);
+    box(0.07 * S, 0.13 * S, 0.1 * S, M.dark, 0, R.boomY, R.boomLen + 0.08 * S, mainPivot);
+    rod([0, R.base + 0.12 * S, 0.12 * S], [0, R.boomY - 0.06 * S, R.boomLen * 0.23], 0.024 * S, M.alu, mainPivot, true);
+  }
   if (R.stack) { // sail bag (stack pack) on the boom and lazy jacks up to the mast
     const sm = std({ color: R.stack, roughness: 0.9, side: THREE.DoubleSide }), L = R.boomLen * 0.92, z0 = 0.25 * S;
     for (const sd of [1, -1]) { const g = new THREE.PlaneGeometry(L, 0.28 * S, 12, 1); const P = g.attributes.position; for (let k = 0; k < P.count; k++) { const u = (P.getX(k) + L / 2) / L; P.setY(k, P.getY(k) * (1 - 0.35 * u)); } g.rotateY(Math.PI / 2); const pm = mesh(g, sm, mainPivot); pm.position.set(sd * 0.17 * S, R.boomY + 0.17 * S, z0 + L / 2); pm.rotation.z = -sd * 0.18; }
@@ -662,6 +664,7 @@ function buildRig(R) {
     const m = mesh(g, mat, parent); m.frustumCulled = false; m.userData = { nu, nv }; return m;
   };
   const mainSail = sailMesh(14, 24, R.mainMat, mainPivot);
+  const mainSail2 = R.twinSkin ? sailMesh(14, 24, R.mainMat2 || R.mainMat, mainPivot) : null; // double-skin main: second skin, the mast between them
   const jibPivot = new THREE.Group(); jibPivot.position.copy(tack); yacht.add(jibPivot);
   const jibSail = sailMesh(14, 22, R.jibMat, jibPivot);
   const fs = hound.clone().sub(tack), luff = fs.length() * 0.96; fs.normalize();
@@ -674,7 +677,7 @@ function buildRig(R) {
   const jibSheet = [new THREE.Mesh(CYL, M.ropeR), new THREE.Mesh(CYL, M.ropeR)]; jibSheet.forEach(m => yacht.add(m));
   const travCar = box(0.1 * S, 0.05 * S, 0.09 * S, M.dark, 0, R.car.y + 0.025 * S, R.car.z);
   box(R.car.half * 2 + 0.1 * S, 0.03 * S, 0.06 * S, M.alu, 0, R.car.y, R.car.z);
-  return { R, S, mast, mainPivot, mainSail, jibPivot, jibSail, fs, luff, tells, mainSheet, jibSheet, travCar, windex, runners, hound };
+  return { R, S, mast, mainPivot, mainSail, mainSail2, jibPivot, jibSail, fs, luff, tells, mainSheet, jibSheet, travCar, windex, runners, hound };
 }
 const _q = new THREE.Quaternion(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 function updateSails(b, t) {
@@ -684,18 +687,24 @@ function updateSails(b, t) {
   const press = Math.min(1, b.aws / 6), flutter = Math.min(1, b.aws / 3);
   {
     const { nu, nv } = G.mainSail.userData, P = G.mainSail.geometry.attributes.position.array, side = Math.sign(b.boom) || 1;
-    const foot = R.boomLen * 0.97, headY = R.boomY + 0.05 * S + (R.mainHead - R.boomY) * reefM;
+    const foot = R.boomLen * 0.97, headY = R.boomY + 0.05 * S + (R.mainHead - R.boomY) * (R.noReef ? 1 : reefM), lz = R.luffZ ?? 0.09 * S;
+    const P2 = G.mainSail2 && G.mainSail2.geometry.attributes.position.array;
     const aoa = b.mainAoA, fill = smooth(1, 9, aoa), luff = 1 - smooth(-2, 7, aoa);
     for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
       const u = i / nu, v = j / nv, chord = foot * (1 - v) * (1 + (R.roach || 0.12) * v * (1 - v)) + R.headChord * v;
-      const y = lerp(R.boomY + 0.07 * S, headY, v) + (u * u * 0.05 * S), z = 0.09 * S + u * chord;
+      const y = lerp(R.boomY + 0.07 * S, headY, v) + (u * u * 0.05 * S), z = lz + u * chord;
       let x = side * 0.115 * chord * Math.sin(Math.PI * Math.pow(u, 0.75)) * fill * (0.55 + 0.45 * press) * (R.stack ? 0.08 + 0.92 * smooth(0.02, 0.22, v) : 0.3 + 0.7 * smooth(0, 0.22, v));
       x += side * v * v * 0.1 * foot * u * fill;
       x += luff * Math.sin(u * 7 - t * 22 / Math.sqrt(S) + v * 3) * 0.025 * foot * u * (0.4 + v) * flutter;
       x += Math.sin(v * 17 - t * 13 / Math.sqrt(S) + u * 2) * 0.0035 * foot * smooth(0.82, 1, u) * (0.2 + press) * flutter; // the leech trembles
       const k = (j * (nu + 1) + i) * 3; P[k] = x; P[k + 1] = y; P[k + 2] = z;
+      if (P2) { // the two skins part round the mast and close towards the leech
+        const th = R.twinSkin * (1 - 0.35 * v) * Math.pow(1 - u, 1.6) * (0.5 + 0.5 * Math.sqrt(Math.min(1, u * 14)));
+        P[k] = x + th; P2[k] = x - th; P2[k + 1] = y; P2[k + 2] = z;
+      }
     }
     G.mainSail.geometry.attributes.position.needsUpdate = true; G.mainSail.geometry.computeVertexNormals();
+    if (P2) { G.mainSail2.geometry.attributes.position.needsUpdate = true; G.mainSail2.geometry.computeVertexNormals(); }
   }
   _q.setFromAxisAngle(G.fs, b.jibAng * D2R); G.jibPivot.quaternion.copy(_q); G.jibPivot.updateMatrix();
   const js = Math.sign(b.jibAng) || 1, jaoa = b.jibAoA + 3;
@@ -805,7 +814,7 @@ function finishBoat() {
   yacht.traverse(o => {
     if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
     const m = o.material;
-    if (R && (o === R.mainSail || o === R.jibSail)) { sailPatch(m); return; }
+    if (R && (o === R.mainSail || o === R.mainSail2 || o === R.jibSail)) { sailPatch(m); return; }
     if (!m.isMeshStandardMaterial || m.transparent || m.userData.hull || m === navMat) return;
     if (o.geometry.type === 'TorusGeometry' && m.roughness >= 0.8 && !m.metalness && !m.bumpMap && !m.map) { // coiled rope: the strands of the lay
       const p = o.geometry.parameters, b = ropeBump.clone(); b.needsUpdate = true; b.repeat.set(Math.round(p.radius * 2 * Math.PI / (p.tube * 5)), 1); m.bumpMap = b; m.bumpScale = 3;
@@ -819,6 +828,7 @@ function finishBoat() {
   const hidden = [];
   const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } };
   if (R) { hide(R.mainPivot); hide(R.jibPivot); }
+  for (const o of BT.aoHide || []) hide(o);
   yacht.traverse(o => { if (!o.isMesh) return; const g = o.geometry; if (o.material && o.material.transparent) hide(o); else if (g === CYL ? o.scale.x < 0.03 : g.type === 'TubeGeometry' && g.parameters.radius < 0.02) hide(o); else if (o.isPoints) hide(o); });
   yacht.traverse(o => { if (o.isPoints || (o.material && !o.isMesh)) hide(o); });
   const parent = yacht.parent, pos = yacht.position.clone(), rot = yacht.rotation.clone();

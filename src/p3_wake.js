@@ -175,17 +175,18 @@ function shiftWake(dx, dz) {
   for (const p of wake.bow) { p.x -= dx; p.z -= dz; }
   for (let i = 0; i < spray.n; i++) { spray.px[i * 3] -= dx; spray.px[i * 3 + 2] -= dz; }
 }
-function updateWake(b, simT, lx, lz) {
-  // b: boat state (abs coords), lx/lz: local position of stern
+function updateWake(b, simT, lx, lz, tw0 = BT.twin || 0, k = 1, ws = 1) {
+  // b: boat state (abs coords), lx/lz: local position of stern; tw0: half-spacing of two trails (catamaran hulls, or a
+  // foiler's rudder and leeward foil strut), k: foam strength, ws: width (thin trails behind foil struts)
   const P = wake.pts, last = P[P.length - 1];
   if (last && Math.hypot(last.x - lx, last.z - lz) > 60 * BT.wakeW) resetWake();
-  if (!last || Math.hypot(last.x - lx, last.z - lz) > 2.2 * BT.wakeW) { P.push({ x: lx, z: lz, t: simT, s: Math.min(1, Math.max(0, b.u - 0.3) / 3) * (BT.foam || 1), h: b.heading }); if (P.length > WAKE_N) P.shift(); }
+  if (!last || Math.hypot(last.x - lx, last.z - lz) > 2.2 * BT.wakeW) { P.push({ x: lx, z: lz, t: simT, s: Math.min(1, Math.max(0, b.u - 0.3) / 3) * (BT.foam || 1) * k, h: b.heading, tw: tw0, ws }); if (P.length > WAKE_N) P.shift(); }
   const pos = wake.geo.attributes.position.array, aw = wake.geo.attributes.aW.array;
   const n = P.length;
   for (let i = 0; i < WAKE_N; i++) {
     const p = P[Math.max(0, n - 1 - i)] || { x: lx, z: lz, t: simT, s: 0, h: b.heading };
-    const q = i === 0 ? { x: lx, z: lz, t: simT, s: p.s, h: b.heading } : p;
-    const age = Math.min(1, (simT - q.t) / 110), tw = BT.twin || 0, w = (0.9 + Math.sqrt(Math.max(0, simT - q.t)) * 0.9) * BT.wakeW + tw;
+    const q = i === 0 ? { x: lx, z: lz, t: simT, s: p.s, h: b.heading, tw: tw0, ws } : p;
+    const age = Math.min(1, (simT - q.t) / 110), tw = q.tw ?? tw0, w = (0.9 + Math.sqrt(Math.max(0, simT - q.t)) * 0.9) * BT.wakeW * (q.ws ?? ws) + tw;
     const a = q.h * D2R, rx = Math.cos(a), rz = Math.sin(a);
     for (let s = 0; s < 2; s++) {
       const sg = s ? 1 : -1, x = q.x + rx * w * sg, z = q.z + rz * w * sg, k = (i * 2 + s) * 3, ka = (i * 2 + s) * 4;
@@ -196,10 +197,10 @@ function updateWake(b, simT, lx, lz) {
   wake.geo.attributes.position.needsUpdate = true; wake.geo.attributes.aW.needsUpdate = true;
 }
 const speedStr = u => { const s = Math.sqrt(BT.wakeW); return Math.max(0, Math.min(1, (u - 0.5 * s) / (2.8 * s))); };
-function updateArms(b, simT, bx, bz, l0 = 0) { // bx/bz: local position of the bow entry, l0: lateral offset of each arm's start (catamaran)
+function updateArms(b, simT, bx, bz, l0 = 0, k = 1) { // bx/bz: local position of the bow entry, l0: lateral offset of each arm's start (catamaran), k: strength
   const P = wake.bow, sc = BT.wakeW, last = P[P.length - 1];
   const D = last ? last.d + Math.hypot(bx - last.x, bz - last.z) : 0;
-  const str = speedStr(b.u), lam = Math.max(1.2 * sc, 0.5 * 6.283 * b.u * b.u / 9.81); // diverging-wave crest spacing
+  const str = speedStr(b.u) * k, lam = Math.max(1.2 * sc, 0.5 * 6.283 * b.u * b.u / 9.81); // diverging-wave crest spacing
   if (!last || D - last.d > 0.9 * sc) { P.push({ x: bx, z: bz, d: D, t: simT, s: str, h: b.heading, ph: last ? last.ph + (D - last.d) / lam : 0, l0 }); if (P.length > ARM_N) P.shift(); }
   const pos = wake.armGeo.attributes.position.array, aw = wake.armGeo.attributes.aW.array, n = P.length, L = ARM_N * 0.9 * sc;
   const lp = P[n - 1];
@@ -257,6 +258,31 @@ function toWorld(x, y, z) { _hv.set(x, y, z).applyMatrix4(_hm); _hw.x = _hv.x; _
 // per frame: waterline foam, leeward deck wash, spray. dt is simulated seconds. A catamaran (BT.twin = hull offset)
 // runs the same per-hull work for both hulls; the windward hull of a cat flying a hull is simply clear of the water.
 const wetT = new Float32Array(4 * WASH_N).fill(-1);
+// Foils: each strut (a foil arm, the rudder) that pierces the surface throws a thin sheet of spray up and back off its
+// trailing edge, a fine mist at speed, and a ventilation plume when it moves fast. BT.struts(b) gives the struts in
+// the boat frame as [top x, y, z, bottom x, y, z, size]. Returns where the first wet strut cuts the water (for the bow
+// wave arms of a flying boat), or null.
+function strutWater(b, simT, dt, bvx, bvz) {
+  let first = null; const S = BT.struts(b), wl = LOWQ ? 0.5 : 1, sp = Math.max(0, b.u);
+  for (const s of S) {
+    const a = toWorld(s[0], s[1], s[2]), ax = a.x, ay = a.y, az = a.z, c = toWorld(s[3], s[4], s[5]), cx = c.x, cy = c.y, cz = c.z;
+    const wa = waveH(ax, az), wc = waveH(cx, cz); if (ay < wa || cy > wc) continue; // fully under, or clear of the water
+    let lo = 0, hi = 1; // lo: dry end
+    for (let it = 0; it < 8; it++) { const m = (lo + hi) / 2, x = lerp(ax, cx, m), y = lerp(ay, cy, m), z = lerp(az, cz, m); if (y > waveH(x, z)) lo = m; else hi = m; }
+    const m = (lo + hi) / 2, x = lerp(ax, cx, m), z = lerp(az, cz, m), wy = waveH(x, z);
+    if (!first) first = { x, z };
+    if (dt <= 0 || sp < 2) continue;
+    const k = smooth(2, 12, sp) * s[6], n = (30 + sp * 9) * k * dt * wl;
+    let cnt = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+    for (let q = 0; q < cnt; q++) {
+      const mist = Math.random() < 0.35, back = 0.55 + Math.random() * 0.35, side = (Math.random() - 0.5) * 1.6 * k;
+      const hr = b.heading * D2R, rx = Math.cos(hr), rz = Math.sin(hr);
+      emitSpray(x + (Math.random() - 0.5) * 0.2, wy + 0.05, z + (Math.random() - 0.5) * 0.2, bvx * back + rx * side, (1.2 + Math.random() * 2.8) * Math.sqrt(k) * (mist ? 0.6 : 1), bvz * back + rz * side,
+        mist ? 0.3 + Math.random() * 0.5 : 0.05 + Math.random() * 0.08, mist ? 1.2 + Math.random() : 0.6 + Math.random() * 0.6, mist, wy);
+    }
+  }
+  return first;
+}
 function updateBoatWater(b, simT, dt) {
   if (wake.cutFor !== BT) setHullCut();
   const H = BT.hull; if (!H) return;
@@ -328,7 +354,9 @@ function updateBoatWater(b, simT, dt) {
   const eL = ent[0][0], eR = tw ? ent[1][1] : ent[0][1];
   const e0 = eL || eR || (tw && (ent[0][1] || ent[1][0])), e1 = eR || eL || e0;
   const l0 = tw && eL && eR ? Math.hypot(eR.x - eL.x, eR.z - eL.z) / 2 : tw ? 0.15 : 0;
+  const st = BT.struts ? strutWater(b, simT, dt, bvx, bvz) : null;
   if (e0) updateArms(b, simT, (e0.x + e1.x) / 2, (e0.z + e1.z) / 2, l0);
+  else if (st) updateArms(b, simT, st.x, st.z, 0, 0.3); // flying: only the foil strut makes a (small) wave
   else { const bw = toWorld(0, 0, H.z0 + 0.1 * H.loa); updateArms(b, simT, bw.x, bw.z, tw); }
   // spray
   if (dt <= 0) { updateSpray(0); return; }

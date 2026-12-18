@@ -11,6 +11,15 @@ const BOATS = {
   // hs = hull half-spacing, zG/zC = boat/crew CG above the hull bottom, trap = how far the trapeze takes the crew outboard of the hull
   cat: { mass: 330, crew: 150, mainArea: 16.5, jibArea: 4.4, hCE: 3.7, hs: 1.13, zG: 0.62, zC: 1.0, trap: 1.15, Ix: 1250, cat: true, mainMin: 3, mainMax: 72, jibMin: 8, jibMax: 52,
     fric: 10, wave: 230, vh: 6.6, lat: [760, 170, 140], rudDrag: 45, turn: 0.12, yawTau: 0.5, wh: 0.06, windage: 0.9, draft: 0.95, helmK: 0.75, helmD: 0.9 },
+  // 75 ft foiling monohull (AC75 class): 7.4 t, two canting arms with T-foils, T-rudder, double-skin main, no keel.
+  // In the water she is a wide, flat, slow hull; from about 15 kn of boat speed the leeward foil carries all of her
+  // and she flies with the hull 1.5 m clear of the sea. See foilStep for the foil parameters.
+  ac75: { mass: 7400, mainArea: 140, jibArea: 88, hCE: 12.5, GM: 2.4, Ix: 2.4e5, mainMin: 1, mainMax: 62, jibMin: 6, jibMax: 50,
+    fric: 55, wave: 1800, vh: 5.4, lat: [5000, 3000, 2000], rudDrag: 60, turn: 0.05, vTurn: 9, yawTau: 1.1, wh: 0.02, windage: 2, draft: 3.6, helmK: 0.8, helmD: 1.6,
+    // to/land: take-off and landing speed (m/s), arm: mass of one arm with its foil (kg), pivX/armL: arm pivot outboard
+    // of the centre-line and arm length (m), lf: lever of the leeward foil's lift, cdA: drag area of foils, arms and
+    // rudder in the water (m²), span: induced-drag span factor (π b² e, m²), ride: hull height above the sea when flying
+    foil: { to: 6.3, land: 5.0, arm: 1150, pivX: 2.15, armL: 4.3, lf: 4.4, cdA: 0.02, span: 75, ride: 1.55 } },
 };
 let BOAT = BOATS.cruiser;
 function sailCoeffs(a) { // a: angle of attack, degrees, >= 0
@@ -54,9 +63,47 @@ function catHeel(b, Mh, dt) {
   b.heel += b.heelRate * dt;
   b.fly = Math.min(1, Math.max(0, (Math.abs(b.heel) - CAT_PHI0) / 0.06));
 }
+// Foiling monohull. The arms cant by themselves: the leeward arm is always down; once she is moving the windward one
+// swings up clear of the water (its weight, far out to windward, helps hold her up), but only after the other arm is
+// fully down, so through a tack the new leeward foil goes in first. The foil lift grows with speed squared and
+// unloads the hull; when it can carry all of her at take-off speed she rises onto the foil (lift: fraction of the
+// weight on the foil, fh: 0 in the water .. 1 flying) and the flight control holds her there down to the landing
+// speed. Flying, the leeward foil's lift far outboard is what keeps her upright: a fixed moment, so if the sails
+// heel her harder than that she rolls on over and splashes down onto the hull (splash: seconds left).
+const AC_DOWN = 20 * Math.PI / 180, AC_UP = 122 * Math.PI / 180;
+const armAng = up => AC_DOWN + (AC_UP - AC_DOWN) * up;
+function armCG(F, up) { return F.pivX + F.armL * 0.8 * Math.sin(armAng(up)); } // arm + foil centre of mass, outboard of the centre-line
+function foilStep(b, Mh, absA, side, dt) {
+  const F = BOAT.foil, g = 9.81, u = Math.max(0, b.u), wI = side > 0 ? 1 : 0, lI = 1 - wI; // arms: 0 port, 1 starboard
+  // both down when slow, and while she turns hard (into a tack or a gybe), so the new leeward foil is in first
+  const slow = u < 2.6 || (absA < 24 && b.fh < 0.5) || (absA < 40 && Math.abs(b.r) > 0.06);
+  for (let i = 0; i < 2; i++) {
+    const tg = i === wI && !slow && b.arm[lI] < 0.03 ? 1 : 0;
+    b.arm[i] += Math.max(-dt / 3.2, Math.min(dt / 3.2, tg - b.arm[i]));
+  }
+  const leeIn = (1 - b.arm[lI]) ** 2, vRef = b.fh > 0.5 ? F.land : F.to;
+  b.lift = Math.min(1, (u / vRef) ** 2) * leeIn * (b.splash > 0 ? 0.3 : 1);
+  b.splash = Math.max(0, b.splash - dt);
+  const fly = b.lift > 0.985 && b.splash <= 0;
+  b.fh = Math.max(0, Math.min(1, b.fh + (fly ? dt / 2.4 : -dt / (b.splash > 0 ? 0.35 : 1.1))));
+  if (b.fh > 0.6 && Math.abs(b.heel) > 0.3) { b.splash = 5; b.splashes = (b.splashes || 0) + 1; }
+  // drag: the hull (unloaded by the foil, clear once flying), the foils, arms and rudder, and the foil's induced drag
+  const wet = (1 - b.fh) * (0.2 + 0.8 * (1 - b.lift)), nIn = 0.5 + 0.5 * (2 - b.arm[0] - b.arm[1]);
+  const L = b.lift * BOAT.mass * g, qw = 0.5 * 1025 * Math.max(u, 1) ** 2;
+  b.foilR = wet * (BOAT.fric * u * u + BOAT.wave * Math.min(1.6, (u / BOAT.vh) ** 4)) + qw * F.cdA * nIn + L * L / (qw * F.span) + (b.splash > 0 ? 900 * u : 0);
+  // roll: arm weights (geometric), the leeward foil's lift (held up to a limit), the hull's form stability in the water
+  const Marm = g * F.arm * (armCG(F, b.arm[1]) - armCG(F, b.arm[0])), sn = Math.sin(b.heel);
+  const RMf = b.lift * BOAT.mass * g * F.lf, Mf = -RMf * Math.tanh(b.heel / 0.05);
+  const Mhull = -(1 - b.fh) * BOAT.mass * g * BOAT.GM * sn * (1 + 0.6 * sn * sn) - F.arm * g * 3.5 * sn * (2 - b.arm[0] - b.arm[1]) / 2;
+  b.load = Math.abs(Mh) / (RMf + Math.abs(Marm) + 1);
+  const K = RMf / 0.05 + (1 - b.fh) * BOAT.mass * g * BOAT.GM + 1e5;
+  const hd = 1.3 * Math.sqrt(K * BOAT.Ix);
+  b.heelRate += ((Mh + Marm + Mf + Mhull - hd * b.heelRate) / BOAT.Ix) * dt;
+  b.heel += b.heelRate * dt;
+}
 function newBoat() {
   return { x: 0, z: 0, heading: 0, u: 0, v: 0, r: 0, heel: 0, heelRate: 0,
-    rudder: 0, main: 0.5, jib: 0.5, reef: 0, crewX: 0, fly: 0, capsized: false, capT: 0,
+    rudder: 0, main: 0.5, jib: 0.5, reef: 0, crewX: 0, fly: 0, capsized: false, capT: 0, arm: [0, 0], lift: 0, fh: 0, splash: 0, foilR: 0, load: 0,
     boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false };
 }
 // wind: {vx, vz} true wind velocity (m/s, where air goes) in world (x east, z south)
@@ -96,7 +143,9 @@ function stepBoat(b, wind, dt, depthAt) {
   // hull
   const u = b.u, v = b.v;
   const wetF = BOAT.cat ? 1 - 0.42 * b.fly : 1;
-  let R = u >= 0 ? BOAT.fric * wetF * u * u + BOAT.wave * wetF * Math.pow(u / BOAT.vh, 6) : -BOAT.fric * 3.3 * u * u;
+  const Mh = Fs * BOAT.hCE * cphi;
+  if (BOAT.foil) foilStep(b, Mh, absA, side, dt);
+  let R = u >= 0 ? (BOAT.foil ? b.foilR : BOAT.fric * wetF * u * u + BOAT.wave * wetF * Math.pow(u / BOAT.vh, 6)) : -BOAT.fric * 3.3 * u * u;
   if (b.capsized) R += BOAT.mass * 1.2 * u;
   R += BOAT.rudDrag * b.rudder * b.rudder * u * Math.abs(u);
   const L = BOAT.lat, Flat = -(L[0] * Math.abs(u) + L[1]) * v - L[2] * v * Math.abs(v);
@@ -104,8 +153,8 @@ function stepBoat(b, wind, dt, depthAt) {
   b.u += ((Ff - R) / mF + 0.7 * b.r * v) * dt;
   b.v += ((Fs + Flat) / mS - 0.7 * b.r * u) * dt;
   // heel
-  const Mh = Fs * BOAT.hCE * cphi;
-  if (BOAT.cat) catHeel(b, Mh, dt);
+  if (BOAT.foil) { } // done in foilStep
+  else if (BOAT.cat) catHeel(b, Mh, dt);
   else {
     const Mr = -BOAT.mass * 9.81 * BOAT.GM * Math.sin(b.heel) * (1 + 0.6 * Math.sin(b.heel) ** 2);
     const hd = 0.8 * Math.sqrt(BOAT.mass * 9.81 * BOAT.GM * BOAT.Ix);
@@ -114,7 +163,8 @@ function stepBoat(b, wind, dt, depthAt) {
   }
   // yaw
   const sp = Math.max(b.u, 0);
-  let rT = b.capsized ? side * 0.07 * Math.min(1, absA / 30) : b.rudder * (sp * BOAT.turn + 0.1 * BOAT.turn) - BOAT.wh * b.heel * Math.min(sp / 2, 1);
+  const spT = BOAT.vTurn ? Math.min(sp, BOAT.vTurn) : sp; // a fast boat's turn rate is limited by the rudder's grip and the crew
+  let rT = b.capsized ? side * 0.07 * Math.min(1, absA / 30) : b.rudder * (spT * BOAT.turn + 0.1 * BOAT.turn) - BOAT.wh * b.heel * Math.min(sp / 2, 1);
   if (absA < 70) rT += -side * 0.035 * (BOAT.turn / 0.2) * Math.max(0, 1 - sp / 1.5) * Math.min(aws / 5, 1.5);
   b.r += (rT - b.r) * Math.min(1, dt / BOAT.yawTau);
   b.heading = (b.heading + b.r * R2D * dt + 360) % 360;
@@ -132,4 +182,4 @@ function stepBoat(b, wind, dt, depthAt) {
     }
   }
 }
-if (typeof module !== 'undefined') module.exports = { BOATS, catRM, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };
+if (typeof module !== 'undefined') module.exports = { BOATS, catRM, armAng, armCG, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };
