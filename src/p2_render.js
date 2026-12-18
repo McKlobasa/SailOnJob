@@ -313,23 +313,31 @@ function buildOcean(rippleTex, atlasTex) {
     uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P },
     uNorm: { value: rippleTex }, uAtlas: { value: atlasTex }, uIsl: { value: Array.from({ length: 8 }, () => new THREE.Vector4(1e6, 1e6, 1, 0)) }, uAtlN: { value: ISL.length }, uWhirl: { value: new THREE.Vector4(1e6, 1e6, 1, 0) },
     uR1: { value: new THREE.Vector2() }, uR2: { value: new THREE.Vector2() }, uR3: { value: new THREE.Vector2() },
-    uRip: { value: 0.5 }, uWind: { value: 4 }, uG: { value: gustU }, uCenter: { value: new THREE.Vector2() },
+    uRip: { value: 0.5 }, uWind: { value: 4 }, uHt: { value: 1 }, uCenter: { value: new THREE.Vector2() },
     uDeep: { value: new THREE.Vector3(...MAP.water.deep) }, uShal: { value: new THREE.Vector3(...MAP.water.shallow) }, uSand: { value: new THREE.Vector3(...MAP.water.sand) }, uSss: { value: new THREE.Vector3(...MAP.water.sss) },
     uBerg: { value: Array.from({ length: BERG_SHOW }, () => new THREE.Vector4(1e6, 1e6, 1, 0)) },
     uHullInv: { value: hullCut.inv }, uHullDim: { value: hullCut.dim }, uHB: { value: hullCut.hb }, uSH: { value: hullCut.sh }, uHullOff: hullCut.off,
     uFoam: { value: foamBake.rt.texture }, uFoamArea: { value: foamBake.area },
-  }, U);
+  }, gustU, leeU, U);
   oceanMat = new THREE.ShaderMaterial({
     uniforms: ou,
     vertexShader: `${WAVE_GLSL}
     uniform vec2 uCenter; uniform vec4 uWhirl; uniform vec3 uSun; varying vec3 vW; varying vec2 vP; varying float vCS;
+    uniform sampler2D uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN, uHt; uniform vec4 uWindV; varying vec3 vG;
+    ${GUST_GLSL}
     ${CLOUD_GLSL}
     #include <common>
     #include <logdepthbuf_pars_vertex>
     void main(){
       vec2 p=position.xz+uCenter; float dist=length(position.xz);
+      // wind over this bit of sea (gusts, lulls, island shadows) and the wave amplitude here (shallows, lee)
+      float depth=-60.0;
+      for(int i=0;i<8;i++){ vec2 q=(p-uIsl[i].xy)/uIsl[i].z; if(abs(q.x)<1.0&&abs(q.y)<1.0){
+        vec2 uv=q*0.5+0.5; depth=max(depth,texture2D(uAtlas,vec2((uIsl[i].w+uv.x*0.984+0.008)/uAtlN,uv.y)).r*40.0-30.0);} }
+      vec2 lee=leeAt(p,uWindV.xy); float sh=clamp(-depth*0.9/uHt,0.12,1.0);
+      vG=vec3(gustN(p)*lee.x,sh*lee.y,sh);
       vec3 d=vec3(0.0);
-      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*5.0,L*10.0,dist));
+      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*5.0,L*10.0,dist))*(i<${NWIND}?vG.y:vG.z);
         float f=uWK[i]*dot(uWD[i],p)+uWP[i]; float c=cos(f);
         d.x+=uWQ[i]*a*uWD[i].x*c; d.z+=uWQ[i]*a*uWD[i].y*c; d.y+=a*sin(f); }
       vec3 w=vec3(p.x+d.x,d.y,p.y+d.z); { float wr=length(p-uWhirl.xy)/uWhirl.z; if(wr<1.0) w.y-=uWhirl.w*pow(1.0-wr,2.5); } vec2 cd=w.xz-cameraPosition.xz; w.y-=dot(cd,cd)*7.848e-8;
@@ -338,7 +346,7 @@ function buildOcean(rippleTex, atlasTex) {
       #include <logdepthbuf_vertex>
     }`,
     fragmentShader: `${WAVE_GLSL}
-    uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; uniform vec4 uG[3];
+    uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; varying vec3 vG;
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
     uniform sampler2D uFoam; uniform vec3 uFoamArea; uniform vec4 uWindV; uniform float uRain;
@@ -347,7 +355,6 @@ function buildOcean(rippleTex, atlasTex) {
     varying vec3 vW; varying vec2 vP; varying float vCS;
     ${HAZE_GLSL}
     #include <logdepthbuf_pars_fragment>
-    float gust(vec2 p){ return 1.0+uG[0].w*sin(dot(uG[0].xy,p)+uG[0].z)*sin(dot(uG[1].xy,p)+uG[1].z)+uG[2].w*sin(dot(uG[2].xy,p)+uG[2].z); }
     void main(){
       #include <logdepthbuf_fragment>
       if(uHullDim.y>0.0){ // no sea inside the boat's hull (cockpit, cabin), nor just above a deck that is under water
@@ -358,10 +365,10 @@ function buildOcean(rippleTex, atlasTex) {
       vec3 toC=uCam-vW; float dist=length(toC); vec3 V=toC/dist;
       float fp=length(fwidth(vP));
       vec3 n=vec3(0.0,1.0,0.0); float J=0.0;
-      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*0.12,L*0.35,fp));
+      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*0.12,L*0.35,fp))*(i<${NWIND}?vG.y:vG.z);
         float f=uWK[i]*dot(uWD[i],vP)+uWP[i]; float c=cos(f), s=sin(f), ka=uWK[i]*a;
         n.x-=uWD[i].x*ka*c; n.z-=uWD[i].y*ka*c; n.y-=uWQ[i]*ka*s; J+=uWQ[i]*ka*s; }
-      float g=gust(vP);
+      float g=vG.x;
       float rip=uRip*g*g;
       vec4 t1=texture2D(uNorm,vP/6.5+uR1), t2=texture2D(uNorm,vP.yx/2.1+uR2), t3=texture2D(uNorm,vP/27.0+uR3);
       vec2 dn=(t1.xy-0.5)*0.9+(t2.xy-0.5)*0.6+(t3.xy-0.5)*0.5;
@@ -379,8 +386,12 @@ function buildOcean(rippleTex, atlasTex) {
         vec2 uv=q*0.5+0.5; float h=texture2D(uAtlas,vec2((uIsl[i].w+uv.x*0.984+0.008)/uAtlN,uv.y)).r*40.0-30.0; depth=max(depth,h);} }
       float NdV=max(dot(n,V),0.0);
       float F=0.02+0.98*pow(1.0-NdV,5.0);
-      vec3 R=reflect(-V,n); R.y=abs(R.y)+0.01;
-      vec3 refl=textureCube(uSky,R).rgb;
+      // a gust darkens the water: the roughened surface reflects less, and that from higher, bluer sky instead of the
+      // bright haze at the horizon; a lull leaves it glassy and bright
+      float gd=clamp((g-1.0)*2.8,-1.0,1.0)*smoothstep(1.2,3.5,uWind), gg=smoothstep(0.0,0.3,1.0-NdV);
+      F*=1.0-(gd>0.0?0.72:0.4)*gd*gg;
+      vec3 R=reflect(-V,n); R.y=abs(R.y)+0.01+max(gd,0.0)*0.3*gg;
+      vec3 refl=textureCube(uSky,R).rgb*(1.0-0.3*max(gd,0.0)*gg);
       float cs=vCS;
       vec3 sunL=uSunCol*uSunE*max(uSun.y,0.0)*cs+uMoonCol*0.02*max(uMoon.y,0.0);
       vec3 light=uAmb+sunL*0.25;

@@ -200,56 +200,110 @@ function depthAt(x, z, noIce) { // absolute coords -> terrain height (negative =
 }
 
 // ---------- waves (shared CPU/GPU definition)
-const NW = 10, G = 9.81;
-const WAVES = []; // {dx,dz,k,w,wt,ph0,swell}
-let windMeanFrom = 315, Hs = 0.4; // wind sea significant height
+// The wind sea is a small spectrum (JONSWAP shape) whose peak wavelength grows with its height: a light breeze makes a
+// short chop, a gale on open water long grey ridges a hundred metres and more apart. Its height builds toward what the
+// wind and the fetch allow (weather.sea: sheltered … open ocean). The swell is set on its own (weather.swell, metres),
+// comes from the map's swell direction, and its period grows with its height. When the spectrum changes the phases are
+// kept continuous at the camera, so nothing jumps. Amplitudes are scaled per place (seaAmpAt): waves die down in the
+// shallows (they break first, H < 0.9 × depth) and the wind sea is smaller in the lee of an island.
+const NW = 13, NWIND = 10, G = 9.81;
+const WAVES = []; // {dx,dz,k,w,A,Q,P,ph0,pt,swell}
+let windMeanFrom = 315, Hs = 0.4, Hsw = 0.5, seaFast = 0; // wind sea and swell significant heights (m)
 const waveU = { D: [], A: new Float32Array(NW), K: new Float32Array(NW), Q: new Float32Array(NW), P: new Float32Array(NW) };
+const SEA_OFFS = [0, -27, 21, -38, 33, -12, 47, -55, 14, -31], SWELL_C = [[1, 0, 1], [0.74, 0.22, 0.6], [1.3, -0.14, 0.45]];
+// per map: how open the water is (0 sheltered … 1 open ocean), swell height (m), gustiness (0 … 1)
+const SEA_DEF = { adriatic: [0.4, 0.55, 0.45], arctic: [0.6, 0.4, 0.5], tropic: [0.75, 1.0, 0.4], odyssey: [0.5, 0.55, 0.5] };
+const seaTarget = () => { const u = wind.base * (1 + 0.15 * (weather.gust || 0)); return Math.min(9, lerp(0.15, 1, weather.sea) * 0.0246 * u * u + 0.05); };
 function setupWaves(rng, fromDeg) {
   WAVES.length = 0; waveU.D.length = 0;
-  const Ls = [36, 25, 17.5, 12.2, 8.6, 6.1, 4.3, 3.1], offs = [0, -24, 17, -36, 31, -9, 44, -50];
   const to = (fromDeg + 180) * D2R;
   seaFrom = fromDeg;
-  Ls.forEach((L, i) => { const a = to + offs[i] * D2R; WAVES.push({ dx: Math.sin(a), dz: -Math.cos(a), off: offs[i], k: 2 * Math.PI / L, wt: Math.pow(L, 0.85), ph0: rng() * 6.283, swell: 0 }); });
+  for (let i = 0; i < NWIND; i++) { const off = SEA_OFFS[i] * (i < 2 ? 0.8 : 1), a = to + off * D2R; WAVES.push({ dx: Math.sin(a), dz: -Math.cos(a), off, ph0: rng() * 6.283, pt: 0, swell: 0 }); }
   const sw = (MAP.swell.from + 180) * D2R;
-  MAP.swell.waves.forEach(([L, A, da]) => WAVES.push({ dx: Math.sin(sw + da), dz: -Math.cos(sw + da), k: 2 * Math.PI / L, wt: A, ph0: rng() * 6.283, swell: 1 }));
-  for (const W of WAVES) { W.w = Math.sqrt(G * W.k); waveU.D.push(new THREE.Vector2(W.dx, W.dz)); }
+  SWELL_C.forEach(([lf, da, wt]) => WAVES.push({ dx: Math.sin(sw + da), dz: -Math.cos(sw + da), lf, wt, ph0: rng() * 6.283, pt: 0, swell: 1 }));
+  for (const W of WAVES) waveU.D.push(new THREE.Vector2(W.dx, W.dz));
+  waveSpectrum(null);
 }
-function updateWaveUniforms(t, O) {
-  let s2 = 0; for (const W of WAVES) if (!W.swell) s2 += W.wt * W.wt;
-  const scale = Hs / 2.83 / Math.sqrt(s2);
+// wavelengths and amplitudes for the current Hs/Hsw; C: absolute point where phases are kept (null: just set them)
+function waveSpectrum(C) {
+  const sea = weather.sea === undefined ? 0.5 : weather.sea;
+  const Lp = Math.max(7, Hs * lerp(18, 30, sea)), L0 = Lp * 1.3, Lmin = Math.max(2.4, Math.min(Lp / 16, 5));
+  const r = Math.pow(L0 / Lmin, 1 / (NWIND - 1)), wp = Math.sqrt(G * 6.2832 / Lp), gam = lerp(2.2, 1.2, sea);
+  let s2 = 0;
+  const Lsw = 1.56 * Math.pow(9 + 1.1 * Hsw, 2);
+  let t2 = 0; for (const c of SWELL_C) t2 += c[2] * c[2];
   WAVES.forEach((W, i) => {
-    const A = W.swell ? W.wt : W.wt * scale;
-    W.A = A;
-    waveU.A[i] = A; waveU.K[i] = W.k;
-    W.Q = Math.min(1, 0.62 / (W.k * A * NW + 1e-6)); waveU.Q[i] = W.Q;
-    let p = W.k * (W.dx * O.x + W.dz * O.z) - W.w * t + W.ph0;
+    let k;
+    if (W.swell) { k = 6.2832 / (Lsw * W.lf); W.A = Hsw / 2.83 * W.wt / Math.sqrt(t2); }
+    else {
+      k = 6.2832 / (L0 / Math.pow(r, i));
+      const w = Math.sqrt(G * k), x = wp / w, sg = w < wp ? 0.07 : 0.09;
+      W.e = Math.pow(x, 4) * Math.exp(-1.25 * Math.pow(x, 4)) * Math.pow(gam, Math.exp(-Math.pow(w - wp, 2) / (2 * sg * sg * wp * wp)));
+      s2 += W.e;
+    }
+    if (C && W.k) W.ph0 = (W.ph0 + (W.k - k) * (W.dx * C.x + W.dz * C.z)) % 6.2832;
+    W.k = k; W.w = Math.sqrt(G * k);
+  });
+  for (const W of WAVES) if (!W.swell) W.A = Hs / 2.83 * Math.sqrt(W.e / s2);
+}
+let waveT;
+function updateWaveUniforms(t, O, cx = 0, cz = 0) {
+  const dt = waveT === undefined ? 0 : Math.max(0, Math.min(1, t - waveT)); waveT = t;
+  waveSpectrum({ x: O.x + cx, z: O.z + cz });
+  let sq = 0; for (const W of WAVES) sq += W.k * W.A;
+  const q = Math.min(1, 0.62 / (sq + 1e-6)); // keep the summed crest steepness below a loop
+  WAVES.forEach((W, i) => {
+    waveU.A[i] = W.A; waveU.K[i] = W.k;
+    W.Q = q; waveU.Q[i] = q;
+    W.pt = (W.pt - W.w * dt) % 6.2832;
+    let p = W.k * (W.dx * O.x + W.dz * O.z) + W.pt + W.ph0;
     p = p % (Math.PI * 2); W.P = p; waveU.P[i] = p;
   });
 }
-function waveDisp(lx, lz, out, dist) { // local coords
+const _amp = { w: 1, s: 1 };
+function seaAmpAt(x, z, out = _amp) { // absolute coords -> amplitude factors for the wind sea (w) and swell (s)
+  const d = Math.max(-30, depthAt(x, z, true)), Ht = Math.max(0.3, Math.hypot(Hs, Hsw));
+  const sh = Math.min(1, Math.max(0.12, -d * 0.9 / Ht));
+  leeAt(x, z);
+  out.w = sh * LEE.s; out.s = sh; return out;
+}
+function waveDisp(lx, lz, out, dist, aw = 1, as = 1) { // local coords
   let x = 0, y = 0, z = 0;
   for (let i = 0; i < NW; i++) {
     const W = WAVES[i], L = 6.283 / W.k;
     const fade = dist === undefined ? 1 : 1 - smooth(L * 5, L * 10, dist);
-    const a = W.A * fade, f = W.k * (W.dx * lx + W.dz * lz) + W.P, c = Math.cos(f);
+    const a = W.A * fade * (W.swell ? as : aw), f = W.k * (W.dx * lx + W.dz * lz) + W.P, c = Math.cos(f);
     x += W.Q * a * W.dx * c; z += W.Q * a * W.dz * c; y += a * Math.sin(f);
   }
   out.x = x; out.y = y; out.z = z; return out;
 }
 const _wd = { x: 0, y: 0, z: 0 };
 let waveExtra = null; // extra surface shaping (the whirlpool)
+const _ac = { x: 1e9, z: 1e9, t: -1, w: 1, s: 1 };
 function waveH(lx, lz) { // height of the displaced surface above local point
+  const x = lx + O.x, z = lz + O.z; // amplitude factors change over tens of metres: reuse them near the last query this frame
+  if (_ac.t !== waveT || Math.abs(x - _ac.x) > 15 || Math.abs(z - _ac.z) > 15) { seaAmpAt(x, z, _ac); _ac.x = x; _ac.z = z; _ac.t = waveT; }
+  const am = _ac;
   let px = lx, pz = lz;
-  for (let k = 0; k < 3; k++) { waveDisp(px, pz, _wd); px = lx - _wd.x; pz = lz - _wd.z; }
-  waveDisp(px, pz, _wd); return _wd.y + (waveExtra ? waveExtra(lx, lz) : 0);
+  for (let k = 0; k < 3; k++) { waveDisp(px, pz, _wd, undefined, am.w, am.s); px = lx - _wd.x; pz = lz - _wd.z; }
+  waveDisp(px, pz, _wd, undefined, am.w, am.s); return _wd.y + (waveExtra ? waveExtra(lx, lz) : 0);
 }
 
 // ---------- wind
-const GUST = [{ L: 950, a: 0.6, amp: 0.2 }, { L: 1350, a: 2.1, amp: 1 }, { L: 620, a: 4.0, amp: 0.11 }];
-const gustU = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
-const wind = { from: 315, tws: 4, vx: 0, vz: 0, base: 4 };
+// Gusts and lulls: two layers of smooth value noise (a 64² random texture, the same one the ocean shader samples, so the
+// boat feels exactly the dark patches you see) drifting downwind at different speeds, so the patches change as they go.
+// Gusts roughen the sea and darken it; lulls leave it glassy. On top, islands cast wind shadows: a lee that reaches
+// roughly ten times the hill's height downwind, and a little acceleration round its sides (leeAt).
+const GN = 64, GS1 = 250, GS2 = 95, GROT = 0.7;
+const gustData = (() => { const r = mulberry(4242), d = new Uint8Array(GN * GN); for (let i = 0; i < d.length; i++) d[i] = Math.floor(r() * 256); return d; })();
+const gustTex = new THREE.DataTexture(gustData, GN, GN, THREE.RedFormat, THREE.UnsignedByteType);
+gustTex.wrapS = gustTex.wrapT = THREE.RepeatWrapping; gustTex.magFilter = gustTex.minFilter = THREE.LinearFilter; gustTex.needsUpdate = true;
+const gustU = { uGustT: { value: gustTex }, uGust: { value: new THREE.Vector4(1 / GS1, 1 / GS2, 0.2, 0) }, uGustO: { value: new THREE.Vector4() } };
+const LEE_N = 8, leeU = { uLee: { value: Array.from({ length: LEE_N }, () => new THREE.Vector4(1e6, 1e6, 1, 1)) }, uLee2: { value: Array.from({ length: LEE_N }, () => new THREE.Vector4(1, 0, 0, 1)) } };
+const LEE = { w: 1, s: 1, list: [] };
+const wind = { from: 315, tws: 4, vx: 0, vz: 0, base: 4, tx: 0, tz: 1 };
 // weather: 'natural' follows the map's daily rhythm; 'custom' uses the player's strength and direction
-const weather = { mode: 'natural', kn: 10, from: 315, vary: 0.35, cloud: 0.35, vis: 19 };
+const weather = { mode: 'natural', kn: 10, from: 315, vary: 0.35, cloud: 0.35, vis: 19, gust: 0.45, sea: 0.5, swell: 0.5 };
 let seaFrom = 315;
 const varT = () => lerp(3600, 240, weather.vary);
 function windBase(hours, t) {
@@ -260,22 +314,85 @@ function windBase(hours, t) {
   const kn = W.base + W.amp * day + 7 * v * n;
   return Math.max(3.5, kn) / 1.944;
 }
-function updateWind(hours, t, O) {
+const wmod = (v, n) => ((v % n) + n) % n;
+function updateWind(hours, t, O, cx = 0, cz = 0) {
   wind.base = windBase(hours, t);
   const mean = weather.mode === 'custom' ? weather.from : windMeanFrom;
   wind.mean = mean;
   wind.from = (mean + 60 * weather.vary * fbm(t / varT(), 3.3, 9, 3) + 360) % 360;
   const a = wind.from * D2R; const dvx = -Math.sin(a), dvz = Math.cos(a);
+  wind.tx = dvx; wind.tz = dvz;
   const dt = Math.max(0, Math.min(1, t - (wind.lastT === undefined ? t : wind.lastT))); wind.lastT = t;
   wind.gx = (wind.gx || 0) + dvx * wind.base * 0.85 * dt; wind.gz = (wind.gz || 0) + dvz * wind.base * 0.85 * dt;
-  const amps = [lerp(0.04, 0.34, weather.vary), 1, lerp(0.02, 0.19, weather.vary)];
-  GUST.forEach((g, i) => {
-    const kx = Math.cos(g.a) * 6.283 / g.L, kz = Math.sin(g.a) * 6.283 / g.L;
-    const ph = (kx * (O.x - wind.gx) + kz * (O.z - wind.gz) + i * 1.7) % 6.283;
-    gustU[i].set(kx, kz, ph, amps[i]);
-  });
+  // noise offsets: absolute position of the floating origin, less the drift, in cells (wrapped to the texture)
+  const ax = O.x - wind.gx, az = O.z - wind.gz, bx = O.x - wind.gx * 0.62, bz = O.z - wind.gz * 0.62, c = Math.cos(GROT), s = Math.sin(GROT);
+  gustU.uGustO.value.set(wmod(ax / GS1, GN), wmod(az / GS1, GN), wmod((c * bx - s * bz) / GS2, GN), wmod((s * bx + c * bz) / GS2, GN));
+  gustU.uGust.value.z = lerp(0.04, 0.42, weather.gust === undefined ? 0.45 : weather.gust);
+  updateLee(O, cx, cz);
   return { dvx, dvz };
 }
+// the islands that shade the sea round the camera: x, z (local), half-width across the wind, half-length along it;
+// lee length of the wind shadow, its depth, the corner acceleration, and the lee length for the waves
+function updateLee(O, cx, cz) {
+  const tx = wind.tx, tz = wind.tz, px = O.x + cx, pz = O.z + cz;
+  const L = ISL.map(I => {
+    const c = Math.cos(I.rot), s = Math.sin(I.rot), R = I.R, Rb = I.R / I.asp;
+    const sup = (nx, nz) => Math.hypot(R * (nx * c + nz * s), Rb * (-nx * s + nz * c));
+    const wH = sup(-tz, tx), lH = sup(tx, tz), pk = I.peak || 10;
+    const Ls = 300 + 11 * pk + 0.8 * wH, dep = 0.62 * Math.min(1, Math.pow(pk / 220, 0.7)), acc = 0.14 * Math.min(1, pk / 200), Lsea = 1200 + 2.5 * (wH + lH);
+    const dx = px - I.x, dz = pz - I.z, along = dx * tx + dz * tz, cross = Math.abs(-dx * tz + dz * tx);
+    const score = Math.max(0, -along - lH) + Math.max(0, along - Math.max(Ls, Lsea) * 3) + Math.max(0, cross - wH * 3);
+    return { I, wH, lH, Ls, dep, acc, Lsea, score };
+  }).sort((a, b) => a.score - b.score).slice(0, LEE_N);
+  LEE.list = L;
+  for (let k = 0; k < LEE_N; k++) {
+    const e = L[k];
+    if (e && e.score < 2e4) { leeU.uLee.value[k].set(e.I.x - O.x, e.I.z - O.z, e.wH, e.lH); leeU.uLee2.value[k].set(e.Ls, e.dep, e.acc, e.Lsea); }
+    else { leeU.uLee.value[k].set(1e6, 1e6, 1, 1); leeU.uLee2.value[k].set(1, 0, 0, 1); }
+  }
+}
+function leeAt(x, z) { // absolute coords -> LEE.w (wind multiplier), LEE.s (wind-sea multiplier)
+  let w = 1, sa = 1;
+  const tx = wind.tx, tz = wind.tz;
+  for (const e of LEE.list) {
+    if (e.score >= 2e4) continue;
+    const dx = x - e.I.x, dz = z - e.I.z, along = dx * tx + dz * tz;
+    if (along < -e.lH * 1.5) continue;
+    const cross = -dx * tz + dz * tx, a0 = Math.max(along, 0), up = smooth(-e.lH, 0, along);
+    const wd = e.wH * (0.85 + 0.5 * a0 / e.Ls), fl = up * Math.exp(-a0 / e.Ls), fc = Math.exp(-Math.pow(cross / wd, 4));
+    const ac = e.acc * Math.exp(-Math.pow((Math.abs(cross) - wd * 1.1) / (0.45 * wd), 2)) * smooth(-e.lH * 1.5, -e.lH * 0.3, along) * Math.exp(-a0 / (0.7 * e.Ls));
+    const ww = e.wH * (0.9 + 0.35 * a0 / e.Lsea), fs = up * Math.exp(-a0 / e.Lsea) * Math.exp(-Math.pow(cross / ww, 4));
+    w *= (1 - e.dep * fl * fc) * (1 + ac); sa *= 1 - 0.72 * fs;
+  }
+  LEE.w = w; LEE.s = sa; return LEE;
+}
+// the same noise as the shader: texel centres, smoothstep weights, wrapped
+function gnoise(qx, qz) {
+  const ix = Math.floor(qx), iz = Math.floor(qz); let fx = qx - ix, fz = qz - iz;
+  fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+  const x0 = wmod(ix, GN), x1 = (x0 + 1) % GN, z0 = wmod(iz, GN), z1 = (z0 + 1) % GN, d = gustData;
+  const a = d[z0 * GN + x0], b = d[z0 * GN + x1], c = d[z1 * GN + x0], e = d[z1 * GN + x1];
+  return (a + (b - a) * fx + (c - a) * fz + (a - b - c + e) * fx * fz) / 255;
+}
+function gustNoise(lx, lz) { // local coords -> gust/lull multiplier (about 0.6 … 1.4)
+  const o = gustU.uGustO.value, g = gustU.uGust.value, c = Math.cos(GROT), s = Math.sin(GROT);
+  const n1 = gnoise(lx * g.x + o.x, lz * g.x + o.y), n2 = gnoise((c * lx - s * lz) * g.y + o.z, (s * lx + c * lz) * g.y + o.w);
+  return 1 + g.z * Math.max(-1, Math.min(1, (0.62 * n1 + 0.38 * n2 - 0.5) * 4.2));
+}
+const GUST_GLSL = `uniform sampler2D uGustT; uniform vec4 uGust, uGustO; uniform vec4 uLee[${LEE_N}], uLee2[${LEE_N}];
+  float gN(vec2 q){ vec2 i=floor(q), f=fract(q); f=f*f*(3.0-2.0*f); return texture2D(uGustT,(i+f+0.5)/${GN}.0).r; }
+  float gustN(vec2 p){ const float c=${Math.cos(GROT).toFixed(6)}, s=${Math.sin(GROT).toFixed(6)};
+    float v=0.62*gN(p*uGust.x+uGustO.xy)+0.38*gN(vec2(c*p.x-s*p.y,s*p.x+c*p.y)*uGust.y+uGustO.zw);
+    return 1.0+uGust.z*clamp((v-0.5)*4.2,-1.0,1.0); }
+  vec2 leeAt(vec2 p, vec2 t){ float w=1.0, sa=1.0;
+    for(int i=0;i<${LEE_N};i++){ vec4 e=uLee[i], f=uLee2[i]; vec2 d=p-e.xy; float along=dot(d,t);
+      if(along<-e.w*1.5) continue;
+      float cross=-d.x*t.y+d.y*t.x, a0=max(along,0.0), up=smoothstep(-e.w,0.0,along);
+      float wd=e.z*(0.85+0.5*a0/f.x), fl=up*exp(-a0/f.x), q=cross/wd, fc=exp(-q*q*q*q);
+      float r=(abs(cross)-wd*1.1)/(0.45*wd), ac=f.z*exp(-r*r)*smoothstep(-e.w*1.5,-e.w*0.3,along)*exp(-a0/(0.7*f.x));
+      float ww=e.z*(0.9+0.35*a0/f.w), qs=cross/ww, fs=up*exp(-a0/f.w)*exp(-qs*qs*qs*qs);
+      w*=(1.0-f.y*fl*fc)*(1.0+ac); sa*=1.0-0.72*fs; }
+    return vec2(w,sa); }`;
 // wind-driven waves slowly swing round to follow the wind (phase kept continuous at the camera)
 function alignSea(dt, cx, cz) {
   const d = angDiff(seaFrom, wind.mean === undefined ? wind.from : wind.mean);
@@ -289,7 +406,6 @@ function alignSea(dt, cx, cz) {
     W.dx = nx; W.dz = nz; waveU.D[i].set(nx, nz);
   });
 }
-function gustAt(lx, lz) {
-  const s = i => Math.sin(gustU[i].x * lx + gustU[i].y * lz + gustU[i].z);
-  return 1 + gustU[0].w * s(0) * s(1) + gustU[2].w * s(2);
+function gustAt(lx, lz) { // local coords -> wind multiplier: gusts and lulls, island shadows
+  return gustNoise(lx, lz) * leeAt(lx + O.x, lz + O.z).w;
 }

@@ -9,17 +9,17 @@ const WATER_LIGHT = `vec3 l=uAmb*0.9+uSunCol*uSunE*max(uSun.y,0.0)*0.25;`;
 // A depth bias (metres toward the camera, growing with distance) covers the ocean mesh's coarse triangles; it is
 // smaller for foam that touches the hull so it does not show through the topsides.
 const SEA_Y_GLSL = `${WAVE_GLSL}
-  uniform vec2 uCenter; uniform vec4 uWhirl;
+  uniform vec2 uCenter; uniform vec4 uWhirl; uniform vec2 uAmpB;
   float seaY(vec2 xz){
     float dist=length(xz-uCenter); vec2 p=xz; vec3 d;
     for(int k=0;k<4;k++){ d=vec3(0.0);
-      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*5.0,L*10.0,dist));
+      for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*5.0,L*10.0,dist))*(i<${NWIND}?uAmpB.x:uAmpB.y); // amplitude factors at the boat
         float f=uWK[i]*dot(uWD[i],p)+uWP[i]; float c=cos(f); d.x+=uWQ[i]*a*uWD[i].x*c; d.z+=uWQ[i]*a*uWD[i].y*c; d.y+=a*sin(f); }
       if(k<3) p=xz-d.xz; }
     float wr=length(p-uWhirl.xy)/uWhirl.z; if(wr<1.0) d.y-=uWhirl.w*pow(1.0-wr,2.5);
     vec2 cd=xz-cameraPosition.xz; return d.y-dot(cd,cd)*7.848e-8;
   }`;
-const seaU = { uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P }, uCenter: { value: new THREE.Vector2() }, uWhirl: { value: new THREE.Vector4(1e6, 1e6, 1, 0) } };
+const seaU = { uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P }, uCenter: { value: new THREE.Vector2() }, uWhirl: { value: new THREE.Vector4(1e6, 1e6, 1, 0) }, uAmpB: { value: new THREE.Vector2(1, 1) } };
 // Foam on the open sea is baked every frame into a top-down texture around the boat (foamBake) and drawn by the ocean
 // shader itself, so it sits exactly on the drawn waves: a separate foam mesh can never follow every crest. Beyond the
 // baked square the old on-sea meshes take over (there waves are small on screen and the depth bias hides clipping).

@@ -97,7 +97,7 @@ function selectBoatModel(id) {
   try { localStorage.setItem('openwater.boat', BOAT_ID); } catch (e) { }
 }
 // ---------- weather settings
-function weatherDefaults() { Object.assign(weather, { mode: 'natural', kn: Math.round(MAP.wind.base + MAP.wind.amp * 0.5), from: Math.round(windMeanFrom / 5) * 5, vary: MAP.vary, cloud: MAP.defCloud, vis: Math.round(1 / MAP.fog / 1000), sky: 'fair', changing: true }); }
+function weatherDefaults() { const sd = SEA_DEF[MAP_ID] || [0.5, 0.5, 0.45]; Object.assign(weather, { sea: sd[0], swell: sd[1], gust: sd[2], mode: 'natural', kn: Math.round(MAP.wind.base + MAP.wind.amp * 0.5), from: Math.round(windMeanFrom / 5) * 5, vary: MAP.vary, cloud: MAP.defCloud, vis: Math.round(1 / MAP.fog / 1000), sky: 'fair', changing: true }); }
 const wxKey = () => 'openwater.weather.' + MAP_ID;
 function loadWeather() { try { const w = JSON.parse(localStorage.getItem(wxKey()) || 'null'); if (w) Object.assign(weather, w); } catch (e) { } }
 function saveWeather() { try { localStorage.setItem(wxKey(), JSON.stringify(weather)); } catch (e) { } }
@@ -172,7 +172,7 @@ function build(id) {
   wind.lastT = undefined; wind.gx = wind.gz = 0;
   hours = MAP.start;
   wind.base = windBase(hours, 0);
-  Hs = Math.min(1.8, 0.02 * wind.base * wind.base + 0.06);
+  Hs = seaTarget(); Hsw = weather.swell; waveT = undefined; LEE.list = [];
   chart.img = null;
   try { localStorage.setItem('openwater.map', MAP_ID); } catch (e) { }
 }
@@ -275,6 +275,14 @@ function physics(dt) {
   const lx = B.x - O.x, lz = B.z - O.z;
   const tws = wind.base * gustAt(lx, lz), a = wind.from * D2R;
   wind.tws = tws; wind.vx = -Math.sin(a) * tws; wind.vz = Math.cos(a) * tws;
+  { // the sea pushes back: gravity along the slope of the wave under her (she surfs down a face and slows climbing the
+    // back of one) and the added resistance of pitching into a head sea, most of it from the wind sea. Not when flying.
+    const hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), HL = BT.halfLen || 4;
+    const slope = (waveH(lx + fx * HL, lz + fz * HL) - waveH(lx - fx * HL, lz - fz * HL)) / (2 * HL);
+    const wet = 1 - smooth(0.2, 0.9, B.fh || 0), am = _ac, head = Math.cos((B.heading - seaFrom) * D2R), headS = Math.cos((B.heading - MAP.swell.from) * D2R);
+    const hw = Hs * am.w, hsw = Hsw * am.s;
+    const Raw = BOAT.mass * G * 0.02 * (hw * hw * (0.25 + 0.75 * Math.max(0, head) ** 2) + 0.3 * hsw * hsw * (0.25 + 0.75 * Math.max(0, headS) ** 2)) / (2 * HL) * Math.min(1, Math.max(0, B.u) / 2);
+    B.seaF = wet * (-BOAT.mass * G * Math.max(-0.08, Math.min(0.08, slope)) * 0.55 - Raw); }
   const wasCap = B.capsized, wasFly = B.fly > 0.5, wasFoil = B.fh > 0.9, wasSplash = B.splash > 0;
   stepBoat(B, wind, dt, depthAt);
   if (BOAT.foil) {
@@ -288,8 +296,10 @@ function physics(dt) {
     else if (B.fly > 0.5 && !wasFly && !B.capsized && simT - (B.flyToast || -99) > 90) { B.flyToast = simT; toast('Flying a hull!'); }
   }
   if (MAP.style === 'greek') mythPhysics(dt);
-  const target = Math.min(2.2, 0.02 * wind.base * wind.base + 0.06);
-  Hs += (target - Hs) * dt / 420;
+  { // the sea builds (or dies down) over several minutes; quickly for a while after the weather sliders moved
+    const tw = seaTarget(), tau = seaFast > 0 ? 20 : 420;
+    Hs += (tw - Hs) * Math.min(1, dt / tau); Hsw += (weather.swell - Hsw) * Math.min(1, dt / (seaFast > 0 ? 15 : 60));
+    if (seaFast > 0) seaFast -= dt; }
   simT += dt;
   // events
   const sg = Math.sign(B.awa), aa = Math.abs(B.awa);
@@ -315,7 +325,7 @@ function rebase() {
 const fract = v => v - Math.floor(v);
 function updateVisuals(dtR) {
   rebase();
-  updateWind(hours, simT, O); alignSea(dtR * (running ? voyage : 1), camera.position.x, camera.position.z); updateWaveUniforms(simT, O);
+  updateWind(hours, simT, O, camera.position.x, camera.position.z); alignSea(dtR * (running ? voyage : 1), camera.position.x, camera.position.z); updateWaveUniforms(simT, O, camera.position.x, camera.position.z);
   U.uTime.value = simT;
   ISL.forEach(I => I.group.position.set(I.x - O.x, 0, I.z - O.z));
   { // the ocean shader looks at the 8 islands nearest the camera
@@ -333,7 +343,8 @@ function updateVisuals(dtR) {
   ou.uR1.value.set(fract((O.x + wdx * simT * 0.55) / 6.5), fract((O.z + wdz * simT * 0.55) / 6.5));
   ou.uR2.value.set(fract((O.z + wdx * simT * 0.3 + wdz * simT * 0.2) / 2.1), fract((O.x + wdz * simT * 0.3 - wdx * simT * 0.2) / 2.1));
   ou.uR3.value.set(fract((O.x + wdx * simT * 0.9) / 27), fract((O.z + wdz * simT * 0.9) / 27));
-  ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base;
+  ou.uRip.value = Math.max(0.12, Math.min(1.3, wind.base / 6.5)); ou.uWind.value = wind.base; ou.uHt.value = Math.max(0.3, Math.hypot(Hs, Hsw));
+  { const a = seaAmpAt(B.x, B.z, {}); seaU.uAmpB.value.set(a.w, a.s); } // the foam's GPU wave heights use the amplitudes at the boat
   U.uWindV.value.set(wdx, wdz, wind.base * gustAt(camera.position.x, camera.position.z), 0);
   { // the cloud deck drifts with the wind, the cirrus far above slowly their own way (integrated, so a wind shift doesn't jump them)
     const dS = Math.max(0, simT - (sky.cloudT ?? simT)); sky.cloudT = simT;
@@ -346,14 +357,23 @@ function updateVisuals(dtR) {
   const lx = B.x - O.x, lz = B.z - O.z, hr = B.heading * D2R, fx = Math.sin(hr), fz = -Math.cos(hr), rx = Math.cos(hr), rz = Math.sin(hr);
   const HL = BT.halfLen, HB = BT.halfBeam, hb = waveH(lx + fx * HL, lz + fz * HL), hs = waveH(lx - fx * HL, lz - fz * HL);
   const hp = waveH(lx - rx * HB, lz - rz * HB), hst = waveH(lx + rx * HB, lz + rz * HB);
-  const k = 1 - Math.exp(-dtR * voyage * 2.2), k2 = 1 - Math.exp(-dtR * voyage * 3.5);
   // a foiler in flight: the flight control holds the hull at ride height over the mean sea (following only the long
   // swell), level, a touch bow-up; the chop passes under her
   const fl = BOAT.foil ? smooth(0, 1, B.fh) : 0, mean = (hb + hs + hp + hst) / 4;
-  pose.sea = pose.sea === undefined ? mean : lerp(pose.sea, mean, 1 - Math.exp(-dtR * voyage * 0.5));
-  pose.y = lerp(pose.y, lerp(mean - 0.05, pose.sea + (BOAT.foil ? BOAT.foil.ride : 0), fl), k2 * (1 - 0.7 * fl));
-  pose.pitch = lerp(pose.pitch, (Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4)) * (1 - 0.85 * fl) + fl * 0.012, k);
-  pose.roll = lerp(pose.roll, Math.atan2(hp - hst, 2 * HB) * 0.8 * (1 - 0.9 * fl), k);
+  const dP = Math.min(0.3, dtR * voyage);
+  pose.sea = pose.sea === undefined ? mean : lerp(pose.sea, mean, 1 - Math.exp(-dP * 0.5));
+  // heave, pitch and roll are damped springs toward the sea under her (a big boat answers more slowly), so in a seaway she
+  // lifts to a crest a moment late, carries on a little and drops into the trough
+  const yT = lerp(mean - 0.05, pose.sea + (BOAT.foil ? BOAT.foil.ride : 0), fl);
+  const pT = (Math.atan2(hb - hs, 2 * HL) + Math.min(B.u, 4) * 0.006 / Math.sqrt(HL / 3.4)) * (1 - 0.85 * fl) + fl * 0.012;
+  const rT = Math.atan2(hp - hst, 2 * HB) * 0.8 * (1 - 0.9 * fl);
+  if (pose.vy === undefined || Math.abs(yT - pose.y) > 6) { pose.y = yT; pose.pitch = pT; pose.roll = rT; pose.vy = pose.vp = pose.vr = 0; }
+  const wn = 3.4 / Math.sqrt(Math.max(1, HL / 3.4)) * (1 - 0.6 * fl);
+  for (let n = Math.ceil(dP / 0.02), h = dP / Math.max(1, n), i = 0; i < n; i++) {
+    pose.vy += (wn * wn * (yT - pose.y) - 2 * 0.6 * wn * pose.vy) * h; pose.y += pose.vy * h;
+    pose.vp += (wn * wn * 1.1 * (pT - pose.pitch) - 2 * 0.5 * wn * pose.vp) * h; pose.pitch += pose.vp * h;
+    pose.vr += (wn * wn * 0.6 * (rT - pose.roll) - 2 * 0.3 * wn * pose.vr) * h; pose.roll += pose.vr * h;
+  }
   boat.position.set(lx, pose.y + (BT.heelY ? BT.heelY(B.heel) : 0), lz); // a cat pivots on its leeward hull, so heeling lifts the platform
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);

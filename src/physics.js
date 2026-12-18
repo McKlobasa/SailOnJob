@@ -150,7 +150,7 @@ function stepBoat(b, wind, dt, depthAt) {
   R += BOAT.rudDrag * b.rudder * b.rudder * u * Math.abs(u);
   const L = BOAT.lat, Flat = -(L[0] * Math.abs(u) + L[1]) * v - L[2] * v * Math.abs(v);
   const mF = BOAT.mass * 1.06, mS = BOAT.mass * 1.6;
-  b.u += ((Ff - R) / mF + 0.7 * b.r * v) * dt;
+  b.u += ((Ff - R + (b.seaF || 0)) / mF + 0.7 * b.r * v) * dt; // seaF: wave slope and added resistance, set by the page
   b.v += ((Fs + Flat) / mS - 0.7 * b.r * u) * dt;
   // heel
   if (BOAT.foil) { } // done in foilStep
