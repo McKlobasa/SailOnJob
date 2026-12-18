@@ -152,6 +152,119 @@ function tube(pts, r, m, parent = yacht, cast = false) {
   const c = new THREE.CatmullRomCurve3(pts.map(p => V(...p)), false, 'centripetal');
   return mesh(new THREE.TubeGeometry(c, Math.max(8, pts.length * 10), r, 6, false), m, parent, cast);
 }
+// rounded box: a box whose edges and corners are rounded with radius r (n segments per round-over)
+function rboxGeo(w, h, d, r, n = 3) {
+  const e = [w / 2, h / 2, d / 2]; r = Math.max(1e-4, Math.min(r, e[0] - 1e-4, e[1] - 1e-4, e[2] - 1e-4));
+  const N = 2 * n + 1, g = new THREE.BoxGeometry(1, 1, 1, N, N, N), P = g.attributes.position, Nr = g.attributes.normal, p = [0, 0, 0], c = [0, 0, 0];
+  for (let k = 0; k < P.count; k++) {
+    for (let a = 0; a < 3; a++) {
+      const i = Math.round((P.getComponent(k, a) + 0.5) * N);
+      p[a] = i <= n ? -e[a] + r * i / n : e[a] - r * (N - i) / n; c[a] = Math.max(-(e[a] - r), Math.min(e[a] - r, p[a]));
+    }
+    const dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2], l = Math.hypot(dx, dy, dz) || 1;
+    P.setXYZ(k, c[0] + dx / l * r, c[1] + dy / l * r, c[2] + dz / l * r); Nr.setXYZ(k, dx / l, dy / l, dz / l);
+  }
+  return g;
+}
+function rbox(w, h, d, r, m, x, y, z, parent = yacht, cast = true) { const o = mesh(rboxGeo(w, h, d, r, r > 0.03 ? 3 : 2), m, parent, cast); o.position.set(x, y, z); return o; }
+const teakRBox = (w, h, d, r, x, y, z, p = yacht) => rbox(w, h, d, r, teakMat(Math.max(w, 0.1) / 0.55, Math.max(d, 0.1) / 0.55), x, y, z, p);
+// rounded polygon (corners filleted with radius r) as a THREE.Shape
+function roundPoly(pts, r) {
+  const s = new THREE.Shape(), n = pts.length, at = (a, b, d) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, k = Math.min(d, l / 2) / l; return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; };
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a = at(p, pts[(i + n - 1) % n], r), b = at(p, pts[(i + 1) % n], r);
+    i ? s.lineTo(a[0], a[1]) : s.moveTo(a[0], a[1]); s.quadraticCurveTo(p[0], p[1], b[0], b[1]);
+  }
+  s.closePath(); return s;
+}
+// a flat 2D shape laid onto a curved surface: map(u, v) → [x, y, z]. Triangles are split until no edge is longer than
+// seg (so they follow the surface); out is the outward direction, the winding is turned to face it
+function shapeOn(shape, map, m, out, seg = 0.1, parent = yacht) {
+  const sg = new THREE.ShapeGeometry(shape, 6), SP = sg.attributes.position, SI = sg.index.array, tris = [], pos = [];
+  for (let k = 0; k < SI.length; k += 3) tris.push([0, 1, 2].map(q => [SP.getX(SI[k + q]), SP.getY(SI[k + q])]));
+  while (tris.length) {
+    const t = tris.pop(), l = [0, 1, 2].map(q => Math.hypot(t[(q + 1) % 3][0] - t[q][0], t[(q + 1) % 3][1] - t[q][1])), q = l.indexOf(Math.max(...l));
+    if (l[q] <= seg) { for (const p of t) pos.push(...map(p[0], p[1])); continue; }
+    const a = t[q], b = t[(q + 1) % 3], c = t[(q + 2) % 3], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    tris.push([a, mid, c], [mid, b, c]);
+  }
+  sg.dispose();
+  const n = V(0, 0, 0), a = V(), b = V(), c = V();
+  for (let k = 0; k < pos.length; k += 9) { a.fromArray(pos, k); b.fromArray(pos, k + 3).sub(a); c.fromArray(pos, k + 6).sub(a); n.add(b.cross(c)); }
+  if (out && n.dot(out) < 0) for (let k = 0; k < pos.length; k += 9) for (let q = 0; q < 3; q++) { const t = pos[k + 3 + q]; pos[k + 3 + q] = pos[k + 6 + q]; pos[k + 6 + q] = t; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+  return mesh(g, m, parent, false);
+}
+// a profile swept along z: prof(z) → [[x, y], ...] (same count for every z); flip reverses the winding (mirrored side)
+function loftZ(prof, z0, z1, nz, m, flip = false, caps = true) {
+  const pos = [], idx = []; let np = 0;
+  for (let i = 0; i <= nz; i++) { const z = lerp(z0, z1, i / nz), pr = prof(z); np = pr.length; for (const [x, y] of pr) pos.push(x, y, z); }
+  for (let i = 0; i < nz; i++) for (let j = 0; j < np - 1; j++) { const a = i * np + j, b = a + 1, c = a + np, d = c + 1; if (flip) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  const o = mesh(g, m);
+  if (caps) for (const [z, f] of [[z0, -1], [z1, 1]]) {
+    const pr = prof(z), sh = new THREE.Shape(pr.map(([x, y]) => new THREE.Vector2(f * x, y))), cg = new THREE.ShapeGeometry(sh);
+    if (f < 0) cg.rotateY(Math.PI); cg.translate(0, 0, z); mesh(cg, m);
+  }
+  return o;
+}
+// modern GRP coachroof: plan outline with rounded front corners (radius o.rc), raked sides and front (o.sideIn,
+// o.frontIn), a round-over of radius o.rf into the cambered roof. Open aft; aftSection() gives the outline for the
+// aft bulkhead. Windows are laid on with wallPt (sides) and frontPt (front face).
+function roundHouse(o) {
+  const NS = 18, NC = 10, NF = 6, MH = NS + NC + NF, ts = NS / MH, tc = (NS + NC) / MH, r = o.rf, Hb = o.base(lerp(o.zF, o.zA, 0.5));
+  const ol = (t, ds, df) => {
+    const rcr = Math.max(0.05, o.rc - Math.min(ds, df)), zf = o.zF + df, zc = zf + rcr, xc = o.wb(zc) - ds - rcr;
+    if (t <= ts) { const z = lerp(o.zA, zc, t / ts); return [o.wb(z) - ds, z]; }
+    if (t <= tc) { const a = (t - ts) / (tc - ts) * Math.PI / 2; return [xc + rcr * Math.cos(a), zc - rcr * Math.sin(a)]; }
+    return [xc * (1 - (t - tc) / (1 - tc)), zf];
+  };
+  const plane = inT => { const b0 = Math.atan2(inT, o.roof - Hb); return { b0, inT, wt: o.roof - r * (1 - Math.sin(b0)) }; };
+  const S = plane(o.sideIn), F = plane(o.frontIn), rings = [];
+  for (let k = 0; k <= 4; k++) { const a = k / 4; rings.push({ dS: a * S.inT, dF: a * F.inT, yS: z => lerp(o.base(z), S.wt, a), yF: z => lerp(o.base(z), F.wt, a) }); }
+  for (let k = 1; k <= 7; k++) {
+    const f = k / 7, bs = lerp(S.b0, Math.PI / 2, f), bf = lerp(F.b0, Math.PI / 2, f);
+    rings.push({ dS: S.inT + r * (Math.cos(S.b0) - Math.cos(bs)), dF: F.inT + r * (Math.cos(F.b0) - Math.cos(bf)), yS: () => S.wt + r * (Math.sin(bs) - Math.sin(S.b0)), yF: () => F.wt + r * (Math.sin(bf) - Math.sin(F.b0)) });
+  }
+  const fr = t => t <= ts ? 0 : t >= tc ? 1 : smooth(0, 1, (t - ts) / (tc - ts));
+  const pos = [], idx = [], NR = 2 * MH + 1;
+  for (const R of rings) for (let j = 0; j < NR; j++) {
+    const t = j <= MH ? j / MH : (2 * MH - j) / MH, sd = j <= MH ? 1 : -1, [x, z] = ol(t, R.dS, R.dF);
+    pos.push(sd * x, lerp(R.yS(z), R.yF(z), fr(t)), z);
+  }
+  for (let k = 0; k < rings.length - 1; k++) for (let j = 0; j < NR - 1; j++) { const a = k * NR + j, b = a + 1, c = a + NR, d = c + 1; idx.push(a, b, c, b, d, c); }
+  // roof: rows across between mirrored points of the top ring, camber fading out toward the front edge
+  const top = rings[rings.length - 1], T0 = (rings.length - 1) * NR, C = 12;
+  const zFr = o.zF + top.dF, rfac = z => smooth(zFr, zFr + o.rc + 0.25, z);
+  const tops = []; for (let j = 0; j <= MH; j++) tops.push(ol(j / MH, top.dS, top.dF));
+  const hw = z => { if (z >= tops[0][1]) return tops[0][0]; for (let j = 1; j <= MH; j++) if (z >= tops[j][1]) { const [x0, z0] = tops[j - 1], [x1, z1] = tops[j]; return lerp(x1, x0, (z - z1) / (z0 - z1 || 1)); } return tops[MH][0]; };
+  const roofY = (x, z) => { const w = Math.max(0.05, hw(z)); return o.roof + o.camber * Math.max(0, 1 - (x / w) ** 2) * rfac(z); };
+  const rowIdx = [];
+  for (let i = 0; i <= MH; i++) {
+    const [xs, z] = tops[i], row = [];
+    for (let c = 0; c <= C; c++) {
+      if (c === 0) { row.push(T0 + i); continue; } if (c === C) { row.push(T0 + (i === MH ? MH : 2 * MH - i)); continue; }
+      const x = lerp(xs, -xs, c / C); pos.push(x, roofY(x, z), z); row.push(pos.length / 3 - 1);
+    }
+    rowIdx.push(row);
+  }
+  for (let i = 0; i < MH; i++) for (let c = 0; c < C; c++) { const a = rowIdx[i][c], b = rowIdx[i][c + 1], cc = rowIdx[i + 1][c], d = rowIdx[i + 1][c + 1]; idx.push(a, cc, b, b, cc, d); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  mesh(g, o.mat);
+  const aftSection = () => { const p = []; for (const R of rings) { const [x] = ol(0, R.dS, R.dF); p.push([x, R.yS(o.zA)]); } for (let c = 1; c < C; c++) { const x = lerp(tops[0][0], -tops[0][0], c / C); p.push([x, roofY(x, o.zA)]); } for (let k = rings.length - 1; k >= 0; k--) { const [x] = ol(0, rings[k].dS, rings[k].dF); p.push([-x, rings[k].yS(o.zA)]); } return p; };
+  const wallPt = (z, a, sd, off = 0.006) => [sd * (o.wb(z) - a * S.inT + off * Math.cos(S.b0)), lerp(o.base(z), S.wt, a) + off * Math.sin(S.b0), z];
+  const frontPt = (x, a, off = 0.006) => { const z = o.zF + a * F.inT; return [x, lerp(o.base(z), F.wt, a) + off * Math.sin(F.b0), z - off * Math.cos(F.b0)]; };
+  const wallLen = Math.hypot(S.inT, S.wt - Hb), frontLen = Math.hypot(F.inT, F.wt - o.base(o.zF)), frontHalf = o.wb(o.zF + o.rc) - o.rc;
+  return { roofY, aftSection, wallPt, frontPt, wallLen, frontLen, frontHalf, hw };
+}
+// points on a lofted round-bilge hull (H.pt) at station t and height y, with the outward normal
+function hullAt(H, t, y, sd = 1) {
+  let lo = 0, hi = 1; for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (H.pt(t, m)[1] < y) lo = m; else hi = m; }
+  const s = (lo + hi) / 2, p = H.pt(t, s), ps = H.pt(t, Math.min(1, s + 0.01)), pt = H.pt(Math.min(1, t + 0.005), s), L = H.loa;
+  const a = V(ps[0] - p[0], ps[1] - p[1], 0), b = V(pt[0] - p[0], pt[1] - p[1], 0.005 * L), n = new THREE.Vector3().crossVectors(b, a).normalize();
+  if (n.x < 0) n.negate();
+  return { p: V(sd * p[0], p[1], H.z0 + t * L), n: V(sd * n.x, n.y, n.z) };
+}
 function winch(x, y, z, s = 1, parent = yacht, bronze = false) {
   const g = new THREE.Group(); g.position.set(x, y, z); g.scale.setScalar(s); parent.add(g);
   mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.04, 20), bronze ? M.bronze : M.alu, g).position.y = 0.02;
@@ -440,6 +553,31 @@ function drawPlotter(S, b, trk, lowq) {
   g.fillStyle = P.bg; g.fillRect(0, H - 34, W, 34); const dep = -depthAt(b.x, b.z, true);
   const cells = [['SOG', (Math.max(0, b.u) * 1.94384).toFixed(1)], ['COG', String(Math.round((b.heading + Math.atan2(b.v || 0, Math.max(0.3, b.u)) * R2D + 360) % 360)).padStart(3, '0') + '°'], ['DPT', dep >= 59 ? '---' : dep.toFixed(1)]];
   cells.forEach(([l, v], n) => { const x0 = n * W / 3; g.fillStyle = P.lab; g.font = '500 12px Outfit, sans-serif'; g.textAlign = 'left'; g.fillText(l, x0 + 6, H - 17); g.fillStyle = P.fg; g.font = '600 20px Outfit, sans-serif'; g.textAlign = 'right'; g.fillText(v, x0 + W / 3 - 6, H - 16); });
+}
+
+function screenInst(screens) { // live helm electronics: redraws the canvas screens a few times a second (only the wind display when not at the helm)
+  const trk = []; let tI = -1, tP = -1, tT = -1;
+  return (b, t) => {
+    if (t - tI < 0.3 && t >= tI) return; tI = t;
+    INST.night = U.uSun.value.y < -0.02;
+    const doPlot = !(t - tP < 1.2 && t >= tP); if (doPlot) tP = t;
+    if (!(t - tT < 6 && t >= tT)) { tT = t; trk.push([b.x, b.z]); if (trk.length > 120) trk.shift(); }
+    const far = opt.view !== 'helm';
+    for (const [k, S2] of screens) {
+      if (far && k !== 'wind') continue;
+      if (k === 'plot') { if (!doPlot) continue; drawPlotter(S2, b, trk, LOWQ); }
+      else if (k === 'pilot') drawPilot(S2, b);
+      else if (k === 'wind') drawWindInst(S2, b);
+      else if (k === 'spd') drawNumInst(S2, 'BOAT SPD', (Math.max(0, b.u) * 1.94384).toFixed(1), 'kn', 'TWS ' + (trueWind(b).tws * 1.94384).toFixed(1));
+      else if (k === 'dpt') { const d = -depthAt(b.x, b.z, true); drawNumInst(S2, 'DEPTH', d >= 59 ? '---' : d.toFixed(1), 'm', d >= 59 ? 'no bottom' : ''); }
+      else if (k === 'hdg') drawNumInst(S2, 'HEADING', String(Math.round(b.heading)).padStart(3, '0') + '°', 'T', 'TWA ' + Math.round(Math.abs(trueWind(b).twa)) + '°');
+      S2.m.material.color.setScalar(INST.night ? 0.55 : 0.8); S2.tex.needsUpdate = true;
+    }
+  };
+}
+
+function engineTex() { // engine panel: rev counter and temperature gauge, warning lamps
+  return canvasTex(128, 96, (g, w, h) => { g.fillStyle = '#16191c'; g.fillRect(0, 0, w, h); for (const [cx, l] of [[34, 'RPM'], [94, '°C']]) { g.fillStyle = '#e8ecef'; g.beginPath(); g.arc(cx, 40, 24, 0, 7); g.fill(); g.strokeStyle = '#333'; g.lineWidth = 2; for (let k = 0; k < 9; k++) { const a = -2.3 + k * 0.575; g.beginPath(); g.moveTo(cx + Math.sin(a) * 22, 40 - Math.cos(a) * 22); g.lineTo(cx + Math.sin(a) * 17, 40 - Math.cos(a) * 17); g.stroke(); } g.strokeStyle = '#c0392b'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, 40); g.lineTo(cx - 14, 52); g.stroke(); g.fillStyle = '#9aa'; g.font = '11px sans-serif'; g.textAlign = 'center'; g.fillText(l, cx, 80); } for (const [cx, c] of [[20, '#3a3'], [108, '#d33']]) { g.fillStyle = c; g.beginPath(); g.arc(cx, 88, 4, 0, 7); g.fill(); } });
 }
 
 // ---------- small reusable fittings

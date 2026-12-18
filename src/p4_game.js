@@ -73,7 +73,7 @@ function updateSky(force) {
   sky.exposure = force ? target : lerp(sky.exposure, target, 0.15);
   renderer.toneMappingExposure = sky.exposure;
   for (const g of glowMats) g.uniforms.uNight.value = 1 - smooth(-0.08, 0.1, s[1]);
-  if (BT && BT.glow) { const n = 1 - smooth(-0.1, 0.06, s[1]); for (const m of BT.glow) m.emissive.setRGB(1.0 * n, 0.62 * n, 0.3 * n).multiplyScalar(m.userData.gk || 0.035); for (const m of BT.lamps || []) m.emissive.setRGB(1.0 * n, 0.8 * n, 0.55 * n).multiplyScalar(m.userData.lk || 1); for (const l of BT.lights || []) l.intensity = 1.8 * n; }
+  if (BT && BT.glow) { const n = 1 - smooth(-0.1, 0.06, s[1]); for (const m of BT.glow) m.emissive.setRGB(1.0 * n, 0.62 * n, 0.3 * n).multiplyScalar(m.userData.gk || 0.035); for (const m of BT.lamps || []) m.emissive.setRGB(1.0 * n, 0.8 * n, 0.55 * n).multiplyScalar(m.userData.lk || 1); for (const l of BT.lights || []) l.intensity = 1.8 * n * (l.userData.k || 1); }
   const t = performance.now();
   if (force || t - sky.lastCube > (LOWQ ? 900 : 400)) { sky.lastCube = t; cubeCam.update(renderer, skyScene); }
 }

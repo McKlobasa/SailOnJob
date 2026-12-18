@@ -1,4 +1,5 @@
-// ---------- boat 1: 31 ft cruiser
+// ---------- boat 1: 31 ft cruiser (modern GRP production boat: rounded coachroof and coamings, teak-slatted seats,
+// cockpit table, nav pod on the binnacle, instruments on the aft bulkhead, lines led aft to clutches)
 BUILDERS.cruiser = () => {
   const H = { z0: -4.75, loa: 9.45,
     sheer: t => 0.93 + 0.38 * Math.pow(1 - t, 2.4) + 0.06 * Math.pow(t, 4),
@@ -8,54 +9,144 @@ BUILDERS.cruiser = () => {
     const ax = lerp(1.0, 0.42, smooth(0, 0.6, t)), by = lerp(0.9, 2.4, smooth(0.05, 0.8, t));
     const y = fb - (fb - yk) * Math.pow(Math.cos(ph), by); return [hb * Math.pow(Math.sin(ph), ax) * lerp(0.9, 1.0, (y - yk) / (fb - yk + 1e-6)), y]; };
   const zOf = t => H.z0 + t * H.loa, tOf = z => (z - H.z0) / H.loa, sz = z => H.sheer(tOf(z)), hz = z => H.halfBeam(tOf(z));
-  const DK = sz(2.7), SOLE = DK - 0.52, ROOF = 1.64, CZ0 = 1.2, CZ1 = 4.35, CW = 0.84, MAST_Z = -1.3;
+  const DK = sz(2.7), SOLE = DK - 0.52, ROOF = 1.64, CZ0 = 1.2, CZ1 = 4.35, CW = 0.84, MAST_Z = -1.3, SEAT = DK - 0.12;
   mesh(hullGeometry(H), hullMaterial({ top: [0.87, 0.87, 0.85], cove: [0.008, 0.026, 0.07], coves: [[0.075, 0.105], [0.125, 0.14]], boot: [0.008, 0.026, 0.07], bootHi: 0.17, bootLo: 0.055, bottom: [0.09, 0.022, 0.026], rough: 0.28 }));
-  deckMesh(H, [[-CW, CW, CZ0, CZ1]], M.deck);
+  deckMesh(H, [[-CW, CW, CZ0 - 1.6, CZ1]], M.deck); // open under the saloon seen down the companionway
   toeRail(H, 0.024, teakMat(0.3, 8));
-  const wb = z => 0.74 + 0.38 * smooth(-2.45, -0.3, z), wt = z => wb(z) - 0.13;
-  const C = coachroof({ zF: -2.45, zA: CZ0, wb, wt, base: sz, roof: ROOF, rake: 0.42, camber: 0.055, mat: M.gel, openAft: true,
-    windows: [[0.2, 0.66, 0.42, 0.336, 0.8], [0.72, 0.86, 0.325, 0.3, 0.8]], front: [[-0.62, -0.08, 0.3, 0.82], [0.08, 0.62, 0.3, 0.82]] });
-  const roofY = C.roofY;
-  { // aft bulkhead with companionway, steps, washboard, sliding hatch
-    const yA = sz(CZ0) - 0.01, wA = wb(CZ0), tA = wt(CZ0), af = new THREE.Shape();
-    af.moveTo(-CW, SOLE); af.lineTo(CW, SOLE); af.lineTo(CW, yA); af.lineTo(wA, yA);
-    for (let c = 0; c <= 10; c++) { const x = lerp(tA, -tA, c / 10); af.lineTo(x, ROOF + C.camb(x, tA)); }
-    af.lineTo(-wA, yA); af.lineTo(-CW, yA); af.closePath();
-    const hp = new THREE.Path(); hp.moveTo(-0.3, SOLE + 0.14); hp.lineTo(-0.3, ROOF + 0.03); hp.lineTo(0.3, ROOF + 0.03); hp.lineTo(0.3, SOLE + 0.14); hp.closePath(); af.holes.push(hp);
-    const ag = new THREE.ShapeGeometry(af); ag.translate(0, 0, CZ0); mesh(ag, M.gel);
-    box(0.6, ROOF - SOLE + 0.1, 0.9, M.interior, 0, (ROOF + SOLE) / 2 - 0.05, CZ0 - 0.44, yacht, false);
-    teakBox(0.64, 0.44, 0.025, 0, SOLE + 0.36, CZ0 + 0.012);
-    [0, 1, 2, 3].forEach(i => teakBox(0.5, 0.03, 0.16, 0, SOLE + 0.45 - 0.2 * i, CZ0 - 0.1 - i * 0.18));
-    box(0.7, 0.05, 0.75, M.glass, 0, ROOF + 0.09, CZ0 - 0.38); teakBox(0.05, 0.07, 0.8, 0.37, ROOF + 0.07, CZ0 - 0.38); teakBox(0.05, 0.07, 0.8, -0.37, ROOF + 0.07, CZ0 - 0.38);
-    box(0.82, 0.08, 0.45, M.gel, 0, ROOF + 0.08, CZ0 - 1.0);
+  const glowGlass = std({ color: 0x0a0f13, roughness: 0.05, metalness: 0.5, emissive: 0x000000 }); glowGlass.userData.gk = 0.04;
+  const smoke = std({ color: 0x1c1712, roughness: 0.06, metalness: 0.3, transparent: true, opacity: 0.6 });
+  const housing = std({ color: 0x15181b, roughness: 0.45 }), knob = std({ color: 0x0d0d0d, roughness: 0.35 });
+  const navy = std({ color: 0x1f2c44, roughness: 0.95 }), canvasN = std({ color: 0x23324c, roughness: 0.92 });
+  // hull windows: one long flush window each side along the saloon, two small ports forward
+  for (const sd of [1, -1]) for (const [z, y, w, h] of [[-0.55, 0.74, 1.25, 0.12], [-2.25, 0.86, 0.26, 0.085], [-2.75, 0.9, 0.26, 0.085]]) {
+    const q = hullAt(H, tOf(z), y, sd); portlight(q.p.addScaledVector(q.n, 0.004), q.n, w, h, glowGlass, housing);
   }
+  // coachroof: rounded front corners, a round-over into the cambered roof, long dark windows
+  const wb = z => 0.74 + 0.38 * smooth(-2.45, -0.3, z);
+  const C = roundHouse({ zF: -2.45, zA: CZ0, wb, base: z => sz(z) - 0.01, roof: ROOF, sideIn: 0.13, frontIn: 0.42, rc: 0.45, rf: 0.12, camber: 0.055, mat: M.gel });
+  const roofY = C.roofY, L = C.wallLen;
   for (const sd of [1, -1]) {
-    const x = sd * 0.62, y = roofY(x, -0.6) + 0.09; teakBox(0.035, 0.035, 2.2, x, y, -0.65);
-    for (const z of [-1.7, -1.15, -0.6, -0.05, 0.4]) teakBox(0.03, 0.08, 0.06, x, y - 0.045, z);
-    for (let k = 0; k < 3; k++) box(0.045, 0.05, 0.13, M.dark, sd * (0.18 + k * 0.06), roofY(0.25, 0.6) + 0.025, 0.62);
-    winch(sd * 0.5, roofY(0.5, 0.9), 0.9, 0.75);
+    for (const pts of [[[0.62, 0.3], [-1.5, 0.47], [-1.92, 0.8], [0.74, 0.8]], [[0.88, 0.3], [1.08, 0.3], [1.08, 0.78], [0.86, 0.78]]])
+      shapeOn(roundPoly(pts.map(([z, a]) => [-sd * z, a * L]), 0.07), (u, v) => C.wallPt(-sd * u, v / L, sd), glowGlass, V(sd, 0, 0));
   }
-  box(0.66, 0.06, 0.66, M.alu, 0, roofY(0, -1.95) + 0.03, -1.95); box(0.6, 0.025, 0.6, M.glass, 0, roofY(0, -1.95) + 0.07, -1.95);
-  box(0.46, 0.05, 0.46, M.alu, 0, roofY(0, -0.4) + 0.025, -0.4); box(0.42, 0.02, 0.42, M.glass, 0, roofY(0, -0.4) + 0.055, -0.4);
-  box(0.32, 0.07, 0.3, M.alu, 0, ROOF + 0.07, MAST_Z);
-  for (const [k, m] of [[-0.1, M.ropeB], [0, M.rope], [0.1, M.ropeR]]) for (const sd of [1, -1]) rod([sd * 0.06 + k * 0.2, ROOF + 0.1, MAST_Z + 0.14], [sd * (0.24 + k * 0.6), ROOF + 0.075, 0.55], 0.007, m);
-  { // cockpit
-    const Hh = DK - SOLE;
-    teakBox(0.84, 0.035, CZ1 - CZ0, 0, SOLE, (CZ0 + CZ1) / 2); teakBox(2 * CW, 0.035, CZ1 - 3.35, 0, SOLE + 0.001, (3.35 + CZ1) / 2);
+  for (const [x0, x1] of [[-0.3, -0.03], [0.03, 0.3]]) shapeOn(roundPoly([[-x0, 0.3 * C.frontLen], [-x1, 0.3 * C.frontLen], [-x1, 0.74 * C.frontLen], [-x0, 0.74 * C.frontLen]], 0.05), (u, v) => C.frontPt(-u, v / C.frontLen), glowGlass, V(0, 0.3, -1));
+  { // aft bulkhead with a round-cornered companionway, smoked washboard, steps down into a lit saloon
+    const yA = sz(CZ0) - 0.01, af = new THREE.Shape(), sec = C.aftSection();
+    af.moveTo(-CW, SOLE); af.lineTo(CW, SOLE); af.lineTo(CW, yA);
+    for (const [x, y] of sec) af.lineTo(x, y);
+    af.lineTo(-CW, yA); af.closePath();
+    af.holes.push(roundPoly([[-0.29, SOLE + 0.14], [0.29, SOLE + 0.14], [0.29, ROOF + 0.01], [-0.29, ROOF + 0.01]], 0.07));
+    const ag = new THREE.ShapeGeometry(af, 8); ag.translate(0, 0, CZ0); mesh(ag, M.gel);
+    const wood = std({ color: 0xc99a68, map: woodTex, roughness: 0.6, side: THREE.BackSide }), CS = SOLE - 0.7;
+    box(1.5, ROOF - 0.03 - CS, 1.7, wood, 0, (ROOF - 0.03 + CS) / 2, CZ0 - 0.84, yacht, false);
+    teakBox(1.48, 0.03, 1.68, 0, CS + 0.015, CZ0 - 0.84);
+    [0, 1, 2, 3].forEach(i => teakRBox(0.52, 0.035, 0.2, 0.01, 0, SOLE + 0.42 - 0.24 * i, CZ0 - 0.12 - i * 0.2));
+    for (const sd of [1, -1]) rod([sd * 0.27, CS, CZ0 - 0.95], [sd * 0.27, SOLE + 0.44, CZ0 - 0.05], 0.012, M.metal);
+    const cream = std({ color: 0xe6dcc6, roughness: 0.9 });
+    for (const sd of [1, -1]) { rbox(0.42, 0.12, 1.1, 0.04, cream, sd * 0.53, CS + 0.48, CZ0 - 1.05, yacht, false); box(0.42, 0.42, 1.1, wood.clone(), sd * 0.53, CS + 0.21, CZ0 - 1.05, yacht, false).material.side = THREE.FrontSide; }
+    teakRBox(0.5, 0.035, 0.7, 0.012, 0, CS + 0.72, CZ0 - 1.25);
+    var saloonLamp = std({ color: 0xf4efe2, emissive: 0x000000, roughness: 0.4 });
+    for (const z of [CZ0 - 0.55, CZ0 - 1.35]) { const l = mesh(new THREE.CircleGeometry(0.05, 16), saloonLamp, yacht, false); l.rotation.x = Math.PI / 2; l.position.set(0, ROOF - 0.06, z); }
+    box(1.46, 0.02, 1.66, cream, 0, ROOF - 0.045, CZ0 - 0.84, yacht, false);
+    rbox(0.52, 1.25, 0.03, 0.06, std({ color: 0x3a2414, map: woodTex, roughness: 0.55 }), 0, CS + 0.66, CZ0 - 1.67, yacht, false);
+    rbox(0.56, 1.29, 0.02, 0.07, M.varnish, 0, CS + 0.66, CZ0 - 1.685, yacht, false);
+    var saloonLight = new THREE.PointLight(0xffd2a0, 0, 3.2, 2); saloonLight.userData.k = 0.3; saloonLight.position.set(0, ROOF - 0.35, CZ0 - 0.9); if (!LOWQ) yacht.add(saloonLight);
+    box(0.6, 0.36, 0.02, smoke, 0, SOLE + 0.32, CZ0 + 0.02, yacht, false);
+    // sliding hatch under a raised traveller bridge, hatch garage, companionway handrails
+    const yh = roofY(0, 0.8);
+    rbox(0.68, 0.035, 0.7, 0.015, smoke, 0, yh + 0.045, 0.83, yacht, false);
+    for (const sd of [1, -1]) teakRBox(0.05, 0.06, 0.95, 0.015, sd * 0.38, yh + 0.025, 0.72);
+    rbox(0.9, 0.1, 0.42, 0.045, M.gel, 0, roofY(0, 0.3) + 0.04, 0.3);
+    for (const sd of [1, -1]) { rbox(0.1, 0.17, 0.12, 0.03, M.gel, sd * 0.8, roofY(0.8, 1.02) + 0.075, 1.02); tube([[sd * 0.36, DK + 0.05, CZ0], [sd * 0.36, DK + 0.1, CZ0 + 0.06], [sd * 0.36, ROOF - 0.17, CZ0 + 0.06], [sd * 0.36, ROOF - 0.12, CZ0]], 0.013, M.metal); }
+    rbox(1.66, 0.045, 0.12, 0.02, M.gel, 0, roofY(0, 1.02) + 0.16, 1.02);
+  }
+  // roof fittings: teak handrails, hatches, mast step, cabin-top winches, clutches, folded sprayhood
+  for (const sd of [1, -1]) {
+    const x = sd * 0.5, y = roofY(x, -0.6) + 0.085; teakRBox(0.04, 0.035, 2.0, 0.014, x, y, -0.55);
+    for (const z of [-1.5, -1.0, -0.5, 0.0, 0.4]) teakRBox(0.03, 0.08, 0.06, 0.01, x, y - 0.04, z);
+    winch(sd * 0.55, roofY(0.55, 0.9), 0.9, 0.75);
+  }
+  for (const [z, s] of [[-1.95, 0.62], [-0.4, 0.48]]) { const y = roofY(0, z); rbox(s, 0.06, s, 0.03, M.alu, 0, y + 0.025, z); rbox(s - 0.06, 0.03, s - 0.06, 0.012, M.glass, 0, y + 0.05, z, yacht, false); }
+  rbox(0.32, 0.07, 0.3, 0.025, M.alu, 0, roofY(0, MAST_Z) + 0.03, MAST_Z);
+  rbox(1.44, 0.075, 0.3, 0.035, canvasN, 0, roofY(0, 0.0) + 0.035, 0.0);
+  for (const sd of [1, -1]) { rod([sd * 0.74, roofY(0.74, 0.0) + 0.04, 0.0], [sd * 0.86, roofY(0.86, 0.12), 0.12], 0.012, M.metal); rbox(0.05, 0.03, 0.06, 0.01, M.metal, sd * 0.86, roofY(0.86, 0.12) + 0.01, 0.12); }
+  const lineMats = [M.ropeB, M.rope, M.ropeR, std({ color: 0x2f6b3a, roughness: 0.9 })];
+  const bagMat = std({ color: 0x59626c, roughness: 0.95 });
+  for (const sd of [1, -1]) {
+    const yc = roofY(0.33, 0.68);
+    rbox(0.2, 0.05, 0.15, 0.016, M.dark, sd * 0.33, yc + 0.025, 0.68);
+    rbox(0.08, 0.04, 0.08, 0.015, M.dark, sd * 0.12, roofY(0.12, MAST_Z + 0.45) + 0.02, MAST_Z + 0.45);
+    for (let k = 0; k < 4; k++) {
+      const xk = sd * (0.27 + k * 0.042), m = lineMats[(k + (sd > 0 ? 0 : 2)) % 4];
+      const lv = rbox(0.032, 0.014, 0.1, 0.006, k % 2 ? M.ropeR : housing, xk, yc + 0.06, 0.69, yacht, false); lv.rotation.x = -0.22;
+      tube([[sd * 0.05, roofY(0, MAST_Z) + 0.12, MAST_Z + 0.12], [sd * (0.1 + k * 0.012), roofY(0.12, MAST_Z + 0.45) + 0.035, MAST_Z + 0.45], [xk, roofY(0.3, -0.7) + 0.02, -0.7], [xk, roofY(0.3, 0.4) + 0.02, 0.4], [xk, yc + 0.03, 0.6]], 0.0065, m);
+      if (k === 0) tube([[xk, yc + 0.03, 0.76], [sd * 0.42, roofY(0.45, 0.88) + 0.06, 0.86], [sd * 0.5, roofY(0.5, 0.9) + 0.07, 0.91]], 0.0065, m);
+      else tube([[xk, yc + 0.03, 0.76], [sd * (0.38 + k * 0.03), roofY(0.4, 1.1) + 0.02, 1.14], [sd * (0.42 + k * 0.04), ROOF - 0.02, CZ0 + 0.03], [sd * (0.5 + k * 0.05), DK + 0.26, CZ0 + 0.07]], 0.0065, m);
+    }
+    // rope bag on the bulkhead below, coils inside
+    rbox(0.34, 0.16, 0.04, 0.02, bagMat, sd * 0.62, DK + 0.19, CZ0 + 0.025);
+    for (let k = 0; k < 2; k++) { const c = mesh(new THREE.TorusGeometry(0.065, 0.014, 6, 16), lineMats[(k * 2 + (sd > 0 ? 1 : 0)) % 4].clone()); c.position.set(sd * (0.55 + k * 0.13), DK + 0.27, CZ0 + 0.055); c.rotation.x = 1.25; }
+  }
+  { // cockpit: round-topped coamings, teak-slatted seats, cushions, table, helm seat
+    const Hh = DK - SOLE, rr = 0.05, wT = 0.2, yt = z => DK + 0.3 - 0.2 * smooth(3.0, 4.15, z);
+    const prof = sd => z => { const t = yt(z), p = [[CW, SEAT - 0.01], [CW + 0.035, t - rr]];
+      for (let k = 1; k <= 5; k++) { const a = Math.PI - k / 5 * Math.PI / 2; p.push([CW + 0.035 + rr + rr * Math.cos(a), t - rr + rr * Math.sin(a)]); }
+      for (let k = 0; k <= 5; k++) { const a = Math.PI / 2 - k / 5 * Math.PI / 2; p.push([CW + 0.035 + wT - rr + rr * Math.cos(a), t - rr + rr * Math.sin(a)]); }
+      p.push([CW + 0.055 + wT, sz(z) - 0.005]); return p.map(([x, y]) => [sd * x, y]); };
+    for (const sd of [1, -1]) loftZ(prof(sd), CZ0 - 0.01, CZ1, 24, M.gel, sd < 0);
+    teakRBox(0.84, 0.03, CZ1 - CZ0, 0.008, 0, SOLE, (CZ0 + CZ1) / 2); teakRBox(2 * CW, 0.03, CZ1 - 3.35, 0.008, 0, SOLE + 0.002, (3.35 + CZ1) / 2);
     for (const sd of [1, -1]) {
-      box(CW - 0.42, Hh - 0.12, 2.15, M.gel, sd * (0.42 + CW) / 2, SOLE + (Hh - 0.12) / 2, CZ0 + 1.075);
-      teakBox(CW - 0.4, 0.03, 2.15, sd * (0.42 + CW) / 2 - sd * 0.01, DK - 0.105, CZ0 + 1.075);
       box(0.03, Hh, CZ1 - CZ0, M.gel, sd * CW, SOLE + Hh / 2, (CZ0 + CZ1) / 2);
-      box(0.05, 0.3, 2.85, M.gel, sd * 0.9, DK + 0.15, 1.95); teakBox(0.11, 0.025, 2.85, sd * 0.915, DK + 0.31, 1.95);
-      winch(sd * 0.96, DK + 0.32, 2.75);
+      rbox(0.44, SEAT - SOLE + 0.04, 2.17, 0.045, M.gel, sd * 0.64, (SEAT + SOLE) / 2 - 0.02, CZ0 + 1.075);
+      for (let k = 0; k < 6; k++) teakRBox(0.06, 0.022, 2.1, 0.006, sd * (0.465 + k * 0.068), SEAT + 0.012, CZ0 + 1.09);
+      // cushions on the forward half, backrest against the coaming
+      rbox(0.38, 0.065, 1.15, 0.028, navy, sd * 0.63, SEAT + 0.055, CZ0 + 0.66);
+      const bk = rbox(0.06, 0.3, 1.15, 0.028, navy, sd * (CW - 0.015), SEAT + 0.23, CZ0 + 0.66); bk.rotation.z = -sd * 0.12;
+      // primary winch, winch handle pocket, sheet tail coiled on the seat
+      winch(sd * (CW + 0.035 + wT / 2), yt(2.75), 2.75);
+      rbox(0.035, 0.2, 0.13, 0.012, housing, sd * (CW - 0.002), DK + 0.06, 2.62);
+      rod([sd * (CW - 0.01), DK + 0.17, 2.62], [sd * (CW - 0.06), DK + 0.17, 2.62], 0.008, M.metal);
+      const c = mesh(new THREE.TorusGeometry(0.13, 0.016, 6, 22), sd > 0 ? M.rope : std({ color: 0xe8e3d6, roughness: 0.9 })); c.rotation.x = Math.PI / 2; c.position.set(sd * 0.66, SEAT + 0.04, 2.95);
       box(0.045, 0.03, 1.2, M.alu, sd * 1.27, sz(0) + 0.015, 0.05);
+      // drain in the sole
+      const dr = mesh(new THREE.CircleGeometry(0.035, 16), housing, yacht, false); dr.rotation.x = -Math.PI / 2; dr.position.set(sd * 0.72, SOLE + 0.018, CZ1 - 0.35);
     }
     box(2 * CW, Hh, 0.03, M.gel, 0, SOLE + Hh / 2, CZ1);
-    box(2 * CW - 0.06, Hh - 0.12, 0.26, M.gel, 0, SOLE + (Hh - 0.12) / 2, CZ1 - 0.13); teakBox(2 * CW - 0.06, 0.03, 0.27, 0, DK - 0.105, CZ1 - 0.13);
+    rbox(2 * CW - 0.04, Hh - 0.08, 0.32, 0.05, M.gel, 0, SOLE + (Hh - 0.08) / 2, CZ1 - 0.15);
+    for (let k = 0; k < 4; k++) teakRBox(2 * CW - 0.12, 0.022, 0.065, 0.006, 0, DK - 0.07, CZ1 - 0.27 + k * 0.073);
+    // cockpit table on the binnacle: teak top, leaves folded down, handhold, drink holders
+    const ty = SOLE + 0.72, tz = 2.72;
+    teakRBox(0.36, 0.035, 1.0, 0.012, 0, ty, tz);
+    for (const sd of [1, -1]) { const lf = teakRBox(0.024, 0.32, 0.96, 0.01, sd * 0.195, ty - 0.17, tz); lf.rotation.z = sd * 0.04; }
+    rbox(0.3, 0.13, 0.9, 0.03, M.gel, 0, ty - 0.08, tz + 0.02);
+    for (const x of [-0.08, 0.08]) { const cup = mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.01, 18), housing, yacht, false); cup.position.set(x, ty + 0.014, tz + 0.38); }
+    tube([[-0.15, ty + 0.01, tz - 0.48], [-0.15, ty + 0.11, tz - 0.5], [0.15, ty + 0.11, tz - 0.5], [0.15, ty + 0.01, tz - 0.48]], 0.012, M.metal);
+    rod([0, SOLE, tz - 0.3], [0, ty - 0.15, tz - 0.3], 0.035, M.metal, yacht, true);
+    for (const sd of [1, -1]) rod([sd * 0.12, ty - 0.1, tz + 0.47], [sd * 0.17, SOLE + 0.62, 3.5], 0.013, M.metal);
   }
+  // helm: wheel, pedestal with guard, nav pod (chartplotter) with the compass on top, autopilot, engine panel, throttle
   const wheels = [wheel(0, SOLE + 0.8, 3.72, 0.5)];
-  const compass = binnacle(0, SOLE, 3.52, SOLE + 0.84, true);
+  binnacle(0, SOLE, 3.52, SOLE + 0.84, false);
   rod([0, SOLE + 0.8, 3.52], [0, SOLE + 0.8, 3.72], 0.025, M.metal);
+  const screens = [];
+  const pod = new THREE.Group(); pod.position.set(0, SOLE + 1.2, 3.4); pod.rotation.x = -0.5;
+  rod([0, SOLE + 1.08, 3.44], [0, SOLE + 1.14, 3.43], 0.025, M.metal); yacht.add(pod);
+  rbox(0.27, 0.18, 0.06, 0.025, housing, 0, 0, -0.03, pod);
+  const mfd = screenMesh(0.225, 0.145, 384, 256, pod); mfd.m.position.z = 0.0015; screens.push(['plot', mfd]);
+  mesh(new THREE.CylinderGeometry(0.068, 0.076, 0.035, 24), housing).position.set(0, SOLE + 1.3, 3.3);
+  const compass = mesh(new THREE.CircleGeometry(0.058, 32), M.compass, yacht, false); compass.rotation.order = 'YXZ'; compass.position.set(0, SOLE + 1.32, 3.3);
+  mesh(new THREE.SphereGeometry(0.064, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.dome, yacht, false).position.set(0, SOLE + 1.317, 3.3);
+  { const ap = new THREE.Group(); ap.position.set(CW - 0.02, DK - 0.04, 3.85); ap.rotation.y = -Math.PI / 2; yacht.add(ap);
+    rbox(0.14, 0.16, 0.04, 0.012, housing, 0, 0, -0.01, ap); const apS = screenMesh(0.11, 0.08, 160, 116, ap); apS.m.position.set(0, 0.026, 0.0115); screens.push(['pilot', apS]);
+    for (let k = 0; k < 4; k++) rbox(0.022, 0.016, 0.012, 0.004, k === 1 ? std({ color: 0xa83228, roughness: 0.5 }) : knob, -0.042 + k * 0.028, -0.05, 0.01, ap, false);
+    const epm = mesh(new THREE.PlaneGeometry(0.22, 0.165), std({ map: engineTex(), roughness: 0.3 }), yacht, false); epm.position.set(-(CW - 0.017), DK - 0.06, 3.85); epm.rotation.y = Math.PI / 2;
+    const th = new THREE.Group(); th.position.set(0.075, SOLE + 0.6, 3.52); yacht.add(th);
+    rbox(0.03, 0.16, 0.12, 0.01, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = 0.02; lv.rotation.x = -0.35; th.add(lv);
+    rod([0, 0, 0], [0.05, 0.16, 0], 0.009, M.metal, lv); mesh(new THREE.SphereGeometry(0.022, 12, 8), knob, lv).position.set(0.05, 0.17, 0); }
+  { // instrument displays on the aft bulkhead either side of the companionway
+    ['wind', 'spd', 'dpt', 'hdg'].forEach((k, n) => { const x = [-0.69, -0.5, 0.5, 0.69][n], y = ROOF - 0.2;
+      rbox(0.17, 0.125, 0.025, 0.012, housing, x, y, CZ0 + 0.012); const S2 = screenMesh(0.15, 0.1, 216, 144); S2.m.position.set(x, y, CZ0 + 0.026); screens.push([k, S2]); });
+  }
   { // keel & rudder
     const kg = new THREE.BoxGeometry(0.14, 1.35, 1.25, 1, 4, 1), P = kg.attributes.position;
     for (let k = 0; k < P.count; k++) { const f = (0.675 - P.getY(k)) / 1.35; P.setZ(k, P.getZ(k) * (1 - 0.3 * f) + 0.2 * f); P.setX(k, P.getX(k) * (Math.abs(P.getZ(k)) > 0.4 ? 0.4 : 1)); }
@@ -66,26 +157,31 @@ BUILDERS.cruiser = () => {
   { const rg = new THREE.BoxGeometry(0.07, 1.25, 0.46), P = rg.attributes.position; for (let k = 0; k < P.count; k++) if (P.getY(k) < 0) P.setZ(k, P.getZ(k) * 0.75); rg.computeVertexNormals(); mesh(rg, M.anti, rudderG).position.set(0, -0.68, 0.12); }
   { // bow & stern fittings
     const sb = H.sheer(0);
-    box(0.13, 0.09, 0.62, M.metal, 0, sb + 0.03, H.z0 - 0.05);
+    rbox(0.13, 0.09, 0.62, 0.03, M.metal, 0, sb + 0.03, H.z0 - 0.05);
     { const rl = mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.1, 12), M.dark); rl.rotation.z = Math.PI / 2; rl.position.set(0, sb + 0.04, H.z0 - 0.33); }
     rod([0, sb + 0.06, H.z0 - 0.3], [0, sb - 0.35, H.z0 - 0.42], 0.022, M.metal, yacht, true);
     const fl = mesh(new THREE.ConeGeometry(0.13, 0.3, 4), M.metal); fl.position.set(0, sb - 0.48, H.z0 - 0.38); fl.rotation.x = Math.PI; fl.scale.set(1, 1, 0.35);
     mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.12, 16), M.alu).position.set(0, sb + 0.14, H.z0 + 0.08);
-    for (const [t, xo] of [[0.07, 0.22], [0.965, -0.2]]) for (const sd of [1, -1]) box(0.05, 0.04, 0.2, M.metal, sd * (t < 0.5 ? xo : H.halfBeam(t) + xo), H.sheer(t) + 0.03, zOf(t));
+    for (const [t, xo] of [[0.07, 0.22], [0.965, -0.2]]) for (const sd of [1, -1]) { const x = sd * (t < 0.5 ? xo : H.halfBeam(t) + xo), y = H.sheer(t); rbox(0.05, 0.03, 0.12, 0.012, M.metal, x, y + 0.02, zOf(t)); rbox(0.035, 0.025, 0.24, 0.012, M.metal, x, y + 0.055, zOf(t)); }
     guardrails(H, { h: 0.64, inset: 0.07, s: 1, st: [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.79], lines: [1, 0.5], pulpit: [0.012, 0.115], pulpitGap: 0.17, push: [0.86, 0.95], pushGap: 0.38 });
-    for (const sd of [1, -1]) rod([sd * 0.16, 0.1, zOf(1) + 0.04], [sd * 0.16, H.sheer(1) + 0.02, zOf(1) + 0.04], 0.012, M.metal);
-    for (const y of [0.2, 0.45, 0.7]) rod([-0.16, y, zOf(1) + 0.04], [0.16, y, zOf(1) + 0.04], 0.012, M.metal);
+    // swim ladder off centre, boat name on the transom
+    const xl = 0.78, zt = zOf(1) + 0.04;
+    for (const sd of [1, -1]) rod([xl + sd * 0.15, 0.1, zt], [xl + sd * 0.15, H.sheer(1) + 0.02, zt], 0.012, M.metal);
+    for (const y of [0.2, 0.45, 0.7]) rod([xl - 0.15, y, zt], [xl + 0.15, y, zt], 0.012, M.metal);
+    { const nm = textPlate('HALCYON', 1.1, 0.28, '#1d2c44'); nm.position.set(-0.15, 0.62, zOf(1) + 0.012); yacht.add(nm); }
     const ring = mesh(new THREE.TorusGeometry(0.24, 0.05, 10, 28), M.orange); ring.position.set(H.halfBeam(0.97) - 0.02, H.sheer(0.97) + 0.42, zOf(0.97)); ring.rotation.y = Math.PI / 2;
-    for (const sd of [1, -1]) box(0.08, 0.02, 0.14, M.alu, sd * 1.48, sz(-1.1) + 0.01, -1.1);
+    for (const sd of [1, -1]) rbox(0.08, 0.02, 0.14, 0.008, M.alu, sd * 1.48, sz(-1.1) + 0.01, -1.1);
   }
-  const rig = buildRig({ scale: 1, mastZ: MAST_Z, mastR: 0.085, base: ROOF + 0.06, top: 15.1, hounds: 13.2, boomY: ROOF + 1.05, boomLen: 4.35, boomR: 0.075, mainHead: 14.65, headChord: 0.18,
+  rod([-1.0, H.sheer(1) + 0.1, zOf(1) - 0.14], [-1.08, H.sheer(1) + 1.25, zOf(1) + 0.0], 0.013, M.varnish);
+  const flag = makeFlag(V(-1.08, H.sheer(1) + 1.24, zOf(1) + 0.0), 0.6, 0.38, (g, w, h) => { g.fillStyle = '#1d3d73'; g.fillRect(0, 0, w, h); g.fillStyle = '#f2f2ee'; g.beginPath(); for (let k = 0; k < 10; k++) { const a = k * Math.PI / 5, r = k % 2 ? 7 : 17; g.lineTo(w * 0.28 + Math.sin(a) * r, h * 0.5 - Math.cos(a) * r); } g.fill(); g.fillRect(w * 0.5, h * 0.44, w * 0.5, h * 0.12); });
+  const rig = buildRig({ scale: 1, mastZ: MAST_Z, mastR: 0.085, base: roofY(0, MAST_Z) + 0.06, top: 15.1, hounds: 13.2, boomY: ROOF + 1.05, boomLen: 4.35, boomR: 0.075, mainHead: 14.65, headChord: 0.18,
     tack: [0, H.sheer(0) + 0.2, H.z0 + 0.08], jibFoot: 4.3, jibClewY: 0.45, spreaders: [{ y: 8.4, half: 1.02, sweep: 0.27 }],
     chain: [hz(-1.05) - 0.12, sz(-1.05) + 0.02, -1.05], backstay: { split: [0, 4.3, 4.25], end: [0.75, H.sheer(1) + 0.05, zOf(1) - 0.08] },
-    car: { y: roofY(0, 1.02), z: 1.02, half: 0.72 }, sheetZ: 2.35, jibLead: [1.27, sz(0.1) + 0.06, 0.1], jibWinch: [0.96, DK + 0.44, 2.75],
+    car: { y: roofY(0, 1.02) + 0.19, z: 1.02, half: 0.68 }, sheetZ: 2.35, jibLead: [1.27, sz(0.1) + 0.06, 0.1], jibWinch: [CW + 0.135, DK + 0.42, 2.75],
     mainMat: std({ map: sailTex({ base: '#f4f1e9', seam: 'rgba(140,128,108,0.45)', battens: [0.2, 0.4, 0.6, 0.8], reefs: [0.11, 0.22], text: 'O W', textCol: 'rgba(70,90,120,0.75)' }), roughness: 0.82, side: THREE.DoubleSide }),
     jibMat: std({ map: sailTex({ base: '#f4f1e9', seam: 'rgba(140,128,108,0.45)', uv: '#23395a', seed: 3 }), roughness: 0.82, side: THREE.DoubleSide }) });
   navLights([0.17, H.sheer(0.012) + 0.7, zOf(0.012)], [0.38, H.sheer(1) + 0.76, zOf(1) - 0.05], [0, 15.3, MAST_Z]);
-  return { rig, wheels, compass, rudders: [rudderG], helmEye: V(0, SOLE + 1.6, 4.22), cam: { dist: 30, h: 4.5 }, sternZ: 4.6, halfLen: 3.4, halfBeam: 1.4, wakeW: 1, shadow: 14, mastH: 15 };
+  return { rig, wheels, compass, rudders: [rudderG], flag, inst: screenInst(screens), glow: [glowGlass], lamps: [saloonLamp], lights: [saloonLight], helmEye: V(0, SOLE + 1.6, 4.22), cam: { dist: 30, h: 4.5 }, sternZ: 4.6, halfLen: 3.4, halfBeam: 1.4, wakeW: 1, shadow: 14, mastH: 15 };
 };
 
 // ---------- boat 2: J-class sloop (1930s America's Cup type, ~40 m)
@@ -311,7 +407,7 @@ BUILDERS.garcia = () => {
     box(0.03, 0.16, 0.12, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = sd * 0.02; lv.rotation.x = -0.35; th.add(lv);
     rod([0, 0, 0], [sd * 0.05, 0.16, 0], 0.009, M.metal, lv); mesh(new THREE.SphereGeometry(0.022, 12, 8), knob, lv).position.set(sd * 0.05, 0.17, 0);
     // engine panel low on the coaming beside the wheel
-    const ep = canvasTex(128, 96, (g, w, h) => { g.fillStyle = '#16191c'; g.fillRect(0, 0, w, h); for (const [cx, l] of [[34, 'RPM'], [94, '°C']]) { g.fillStyle = '#e8ecef'; g.beginPath(); g.arc(cx, 40, 24, 0, 7); g.fill(); g.strokeStyle = '#333'; g.lineWidth = 2; for (let k = 0; k < 9; k++) { const a = -2.3 + k * 0.575; g.beginPath(); g.moveTo(cx + Math.sin(a) * 22, 40 - Math.cos(a) * 22); g.lineTo(cx + Math.sin(a) * 17, 40 - Math.cos(a) * 17); g.stroke(); } g.strokeStyle = '#c0392b'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, 40); g.lineTo(cx - 14, 52); g.stroke(); g.fillStyle = '#9aa'; g.font = '11px sans-serif'; g.textAlign = 'center'; g.fillText(l, cx, 80); } for (const [cx, c] of [[20, '#3a3'], [108, '#d33']]) { g.fillStyle = c; g.beginPath(); g.arc(cx, 88, 4, 0, 7); g.fill(); } });
+    const ep = engineTex();
     const epm = mesh(new THREE.PlaneGeometry(0.22, 0.165), std({ map: ep, roughness: 0.3 }), yacht, false); epm.position.set(sd * (CW - 0.02), SOLE + 0.34, 5.35); epm.rotation.y = -sd * Math.PI / 2;
   }
   { // instrument pod hung from the hard-top's aft edge
@@ -350,24 +446,7 @@ BUILDERS.garcia = () => {
     const lamp = std({ color: 0xf4efe2, emissive: 0x000000, roughness: 0.4 }); for (const z of [CZ0 - 0.6, CZ0 - 1.6]) { const l = mesh(new THREE.CircleGeometry(0.06, 16), lamp, yacht, false); l.rotation.x = Math.PI / 2; l.position.set(0, ROOF - 0.095, z); }
     var saloonLamp = lamp; var saloonLight = new THREE.PointLight(0xffd2a0, 0, 3.4, 2); saloonLight.position.set(0, ROOF - 0.3, CZ0 - 1.0); if (!LOWQ) yacht.add(saloonLight);
   }
-  const trk = []; let tI = -1, tP = -1, tT = -1;
-  const inst = (b, t) => {
-    if (t - tI < 0.3 && t >= tI) return; tI = t;
-    INST.night = U.uSun.value.y < -0.02;
-    const doPlot = !(t - tP < 1.2 && t >= tP); if (doPlot) tP = t;
-    if (!(t - tT < 6 && t >= tT)) { tT = t; trk.push([b.x, b.z]); if (trk.length > 120) trk.shift(); }
-    const far = opt.view !== 'helm';
-    for (const [k, S2] of screens) {
-      if (far && k !== 'wind') continue;
-      if (k === 'plot') { if (!doPlot) continue; drawPlotter(S2, b, trk, LOWQ); }
-      else if (k === 'pilot') drawPilot(S2, b);
-      else if (k === 'wind') drawWindInst(S2, b);
-      else if (k === 'spd') drawNumInst(S2, 'BOAT SPD', (Math.max(0, b.u) * 1.94384).toFixed(1), 'kn', 'TWS ' + (trueWind(b).tws * 1.94384).toFixed(1));
-      else if (k === 'dpt') { const d = -depthAt(b.x, b.z, true); drawNumInst(S2, 'DEPTH', d >= 59 ? '---' : d.toFixed(1), 'm', d >= 59 ? 'no bottom' : ''); }
-      else if (k === 'hdg') drawNumInst(S2, 'HEADING', String(Math.round(b.heading)).padStart(3, '0') + '°', 'T', 'TWA ' + Math.round(Math.abs(trueWind(b).twa)) + '°');
-      S2.m.material.color.setScalar(INST.night ? 0.55 : 0.8); S2.tex.needsUpdate = true;
-    }
-  };
+  const inst = screenInst(screens);
   // stern: swim platform, ladder, arch with solar panels and wind generator
   box(1.7, 0.05, 0.55, teakMat(3, 1), 0, 0.5, zOf(1) + 0.27);
   for (const sd of [1, -1]) rod([sd * 0.2, 0.52, zOf(1) + 0.5], [sd * 0.2, -0.6, zOf(1) + 0.52], 0.015, M.metal);
