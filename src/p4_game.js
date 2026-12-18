@@ -9,7 +9,7 @@ scene.environment = skyRT.texture;
 // ---------- state
 let seed = 7, rng;
 const B = newBoat();
-let simT = 0, hours = 4.65, daySpeed = 10, voyage = 1, running = false, started = false;
+let simT = 0, hours = 9, daySpeed = 10, voyage = 1, running = false, started = false;
 const track = [];
 const opt = { autoTrim: false, helm: false, helmTarget: 0, view: 'chase', hud: true, hints: true, sound: true };
 function sunDirAt(h, dec) {

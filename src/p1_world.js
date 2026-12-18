@@ -16,9 +16,9 @@ const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
 // ---------- maps
 const MAPS = {
   adriatic: {
-    name: 'Adriatic islands', short: 'Pine hills, white villages, a warm sunrise',
-    intro: 'Before dawn among quiet islands. The breeze is light, the next island is a long way off, and there is nowhere you have to be.',
-    lat: 43.5, dec: 12, start: 4.65, vary: 0.35, style: 'med', fog: 1 / 19000, cover: [0.5, 0.66], windFrom: [290, 345],
+    name: 'Adriatic islands', short: 'Pine hills, white villages, a warm morning sun',
+    intro: 'Morning among quiet islands. The breeze is light, the next island is a long way off, and there is nowhere you have to be.',
+    lat: 43.5, dec: 12, start: 9, vary: 0.35, style: 'med', fog: 1 / 19000, cover: [0.5, 0.66], windFrom: [290, 345],
     wind: { base: 6.5, amp: 9.5, peak: 15, width: 3.6 }, swell: { from: 205, waves: [[118, 0.17, 0], [83, 0.11, 0.25]] },
     water: { deep: [0.006, 0.03, 0.045], shallow: [0.035, 0.22, 0.22], sand: [0.42, 0.40, 0.32], sss: [0.02, 0.09, 0.08] },
     chart: { land: [236, 222, 176], step: [0.12, 0.15, 0.2], coast: [92, 78, 52] },
@@ -36,7 +36,7 @@ const MAPS = {
   arctic: {
     name: 'Arctic ice', short: 'Glaciers, huge icebergs, a sun that barely sets',
     intro: 'Far north, at the end of summer. Glaciers spill into the sea, icebergs the size of villages drift past, and the sun only dips briefly below the horizon.',
-    lat: 77, dec: 7, start: 3.4, vary: 0.25, style: 'arctic', fog: 1 / 12500, cover: [0.4, 0.52], windFrom: [20, 75],
+    lat: 77, dec: 7, start: 9, vary: 0.25, style: 'arctic', fog: 1 / 12500, cover: [0.4, 0.52], windFrom: [20, 75],
     wind: { base: 8.5, amp: 3.5, peak: 14, width: 5 }, swell: { from: 230, waves: [[105, 0.11, 0], [76, 0.07, 0.3]] },
     water: { deep: [0.005, 0.026, 0.03], shallow: [0.03, 0.15, 0.16], sand: [0.16, 0.16, 0.15], sss: [0.02, 0.1, 0.1] },
     chart: { land: [238, 242, 245], step: [0.05, 0.04, 0.03], coast: [70, 80, 92] },
@@ -53,7 +53,7 @@ const MAPS = {
   tropic: {
     name: 'Coral atolls', short: 'Turquoise lagoons, palms, steady trade winds',
     intro: 'A ring of coral in a warm ocean. The trade wind is steady, the lagoons glow turquoise, and the next atoll is just a line of palms on the horizon.',
-    lat: 12, dec: 0, start: 5.2, vary: 0.4, style: 'tropic', fog: 1 / 24000, cover: [0.55, 0.64], windFrom: [75, 110],
+    lat: 12, dec: 0, start: 9, vary: 0.4, style: 'tropic', fog: 1 / 24000, cover: [0.55, 0.64], windFrom: [75, 110],
     wind: { base: 11.5, amp: 4, peak: 14, width: 4 }, swell: { from: 185, waves: [[150, 0.3, 0], [105, 0.18, 0.2]] },
     water: { deep: [0.003, 0.028, 0.07], shallow: [0.05, 0.42, 0.44], sand: [0.78, 0.75, 0.62], sss: [0.02, 0.1, 0.12] },
     chart: { land: [240, 232, 200], step: [0.1, 0.1, 0.12], coast: [120, 100, 60] },
@@ -90,7 +90,7 @@ function coastH(X, Z) { // world-space height of the mainland
 MAPS.odyssey = {
   name: 'The wine-dark sea', short: 'Homer\'s route home: Greek cities, giants, gods and monsters',
   intro: 'Troy has fallen. The long way home to Ithaca runs west along a coast of temples and walled cities, past islands where gods, giants and monsters live. Take your time; the sea has kept others for years.',
-  lat: 38.5, dec: 4, start: 5.0, vary: 0.35, style: 'greek', fog: 1 / 17000, cover: [0.56, 0.7], windFrom: [345, 30],
+  lat: 38.5, dec: 4, start: 9, vary: 0.35, style: 'greek', fog: 1 / 17000, cover: [0.56, 0.7], windFrom: [345, 30],
   wind: { base: 7.5, amp: 8, peak: 15, width: 3.8 }, swell: { from: 340, waves: [[110, 0.16, 0], [78, 0.1, 0.3]] },
   water: { deep: [0.012, 0.016, 0.055], shallow: [0.04, 0.2, 0.26], sand: [0.48, 0.44, 0.34], sss: [0.03, 0.07, 0.1] },
   chart: { land: [221, 196, 150], step: [0.06, 0.08, 0.1], coast: [96, 64, 34], sea: [[196, 182, 150], [214, 200, 168], [230, 218, 190]], bg: '#e9dcbc', ink: '#5a3a1a' },
