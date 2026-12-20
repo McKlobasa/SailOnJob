@@ -826,7 +826,8 @@ function buildIslands(rng) {
     // village
     if (I.village) {
       let best = null;
-      for (let t = 0; t < 900; t++) { const a = rng() * 6.283, rr = rng() * I.R; const lx = Math.cos(a) * rr, lz = Math.sin(a) * rr, h = sampleI(I, lx, lz); if (h > 1.3 && h < 6 && grad(lx, lz) < 0.12) { best = [lx, lz]; break; } }
+      if (I.harb) best = I.harb.town; // the harbour town climbs the hill behind its quay
+      for (let t = 0; t < 900 && !best; t++) { const a = rng() * 6.283, rr = rng() * I.R; const lx = Math.cos(a) * rr, lz = Math.sin(a) * rr, h = sampleI(I, lx, lz); if (h > 1.3 && h < 6 && grad(lx, lz) < 0.12) { best = [lx, lz]; break; } }
       if (best) {
         const hs = [], nmax = style === 'arctic' ? 16 : style === 'tropic' ? 22 : 46;
         for (let t = 0; t < 400 && hs.length < nmax; t++) { const lx = best[0] + (rng() - 0.5) * 420, lz = best[1] + (rng() - 0.5) * 420, h = sampleI(I, lx, lz); if (h > 1.5 && h < 40 && grad(lx, lz) < 0.3 && hs.every(o => Math.hypot(o[0] - lx, o[2] - lz) > 16)) hs.push([lx, h, lz]); }

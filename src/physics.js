@@ -2,11 +2,17 @@
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
 const BOATS = {
   cruiser: { mass: 4600, mainArea: 26, jibArea: 21, hCE: 5.4, GM: 1.15, Ix: 15500, mainMin: 9, mainMax: 85, jibMin: 12, jibMax: 68,
-    fric: 78, wave: 1300, vh: 3.6, lat: [2700, 1100, 600], rudDrag: 300, turn: 0.2, yawTau: 0.9, wh: 0.028, windage: 3, draft: 1.9, helmK: 1, helmD: 1 },
+    fric: 78, wave: 1300, vh: 3.6, lat: [2700, 1100, 600], rudDrag: 300, turn: 0.2, yawTau: 0.9, wh: 0.028, windage: 3, draft: 1.9, helmK: 1, helmD: 1,
+    // harbour manoeuvring (dockStep): 20 hp saildrive, no bow thruster unless the scenario fits one
+    dock: { Lh: 8.6, T0: 2000, astern: 0.6, idle: 850, max: 3000, pw: 0.2, propX: -1.7, Ap: 0.11, wash: 0.6, rudA: 0.45, rudX: -3.7,
+      AL: 16, AF: 6, xCE: 0.6, Xu: 40, Yv: 300, Yvv: 2600, Nr: 2500, Nrr: 42000, Nur: 15000, rz: 2.4, thr: 900, thrX: 4.1, propD: 1.1, hW: 3 } },
   jclass: { mass: 165000, mainArea: 500, jibArea: 300, hCE: 19.5, GM: 2.15, Ix: 2.7e6, mainMin: 6, mainMax: 80, jibMin: 8, jibMax: 58,
     fric: 430, wave: 19000, vh: 6.5, lat: [36000, 14000, 8000], rudDrag: 3500, turn: 0.05, yawTau: 2.6, wh: 0.02, windage: 16, draft: 4.7, helmK: 0.9, helmD: 2.2 },
   garcia: { mass: 15500, mainArea: 62, jibArea: 52, hCE: 8.2, GM: 1.45, Ix: 82000, mainMin: 13, mainMax: 82, jibMin: 17, jibMax: 66,
-    fric: 150, wave: 5500, vh: 4.36, lat: [5200, 2500, 1500], rudDrag: 700, turn: 0.13, yawTau: 1.4, wh: 0.03, windage: 11, draft: 1.3, helmK: 1, helmD: 1.3 },
+    fric: 150, wave: 5500, vh: 4.36, lat: [5200, 2500, 1500], rudDrag: 700, turn: 0.13, yawTau: 1.4, wh: 0.03, windage: 11, draft: 1.3, helmK: 1, helmD: 1.3,
+    // 75 hp shaft drive just ahead of the rudder (strong prop walk and prop wash), 1.8 kN bow thruster
+    dock: { Lh: 12.8, T0: 5500, astern: 0.55, idle: 800, max: 2800, pw: 0.45, propX: -4.7, Ap: 0.25, wash: 0.8, rudA: 0.9, rudX: -5.7,
+      AL: 34, AF: 12, xCE: 1.0, Xu: 120, Yv: 900, Yvv: 7500, Nr: 12000, Nrr: 260000, Nur: 90000, rz: 3.6, thr: 1800, thrX: 6.3, propD: 1.4, hW: 4.5 } },
   // 5.3 m racing catamaran, two crew (helm + trapeze). Heel is a roll about the leeward hull (see stepBoat):
   // hs = hull half-spacing, zG/zC = boat/crew CG above the hull bottom, trap = how far the trapeze takes the crew outboard of the hull
   cat: { mass: 330, crew: 150, mainArea: 16.5, jibArea: 4.4, hCE: 3.7, hs: 1.13, zG: 0.62, zC: 1.0, trap: 1.15, Ix: 1250, cat: true, mainMin: 3, mainMax: 72, jibMin: 8, jibMax: 52,
@@ -104,7 +110,8 @@ function foilStep(b, Mh, absA, side, dt) {
 function newBoat() {
   return { x: 0, z: 0, heading: 0, u: 0, v: 0, r: 0, heel: 0, heelRate: 0,
     rudder: 0, main: 0.5, jib: 0.5, reef: 0, crewX: 0, fly: 0, capsized: false, capT: 0, arm: [0, 0], lift: 0, fh: 0, splash: 0, foilR: 0, load: 0,
-    boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false };
+    boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false,
+    thr: 0, gear: 0, gearT: 0, rpm: 0, engOn: true, thrust: 0, bt: 0, btOn: false, clunk: 0, wash: 0 };
 }
 // wind: {vx, vz} true wind velocity (m/s, where air goes) in world (x east, z south)
 function stepBoat(b, wind, dt, depthAt) {
@@ -182,4 +189,82 @@ function stepBoat(b, wind, dt, depthAt) {
     }
   }
 }
-if (typeof module !== 'undefined') module.exports = { BOATS, catRM, armAng, armCG, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };
+
+// ---------- harbour manoeuvring: a force-based low-speed model (surge u, sway v, yaw r) for docking under engine.
+// Unlike stepBoat (where the turn rate simply follows rudder × speed) everything here is a force or a moment, so a
+// stopped boat can be kicked round by prop wash over the rudder, walked sideways by the propeller going astern,
+// pushed by the wind, a bow thruster, fenders and lines (ext: {X, Y, N} in the body frame: x forward, y starboard,
+// N positive turning to starboard, N = x·Y − y·X).
+// Engine: lever b.thr −1 (full astern) … 0 (neutral) … 1 (full ahead). The gear goes in a moment after the lever
+// leaves neutral, and only once the revs are down; revs lag the lever; thrust grows with revs², astern gives less.
+// Prop walk: a right-handed propeller going astern walks the stern to port, strongest before sternway builds; ahead it
+// nudges the stern a little to starboard. Rudder: a flat plate in the water flowing past it: boat speed, the swing of
+// the stern, and, going ahead, the propeller's wash (so a burst ahead turns her even when stopped; astern the rudder
+// only bites once she has sternway). Hull: drag in each direction, keel lift at speed, the Munk moment that makes
+// a hull want to turn broadside. Wind: side force at a centre of effort that sits forward for a wind on the beam and
+// bow (the bow blows off) and aft for a wind from astern.
+const dockCn = s => Math.abs(s) < 0.45 ? 2.4 * s : Math.sign(s) * (1.0 + 0.2 * (Math.abs(s) - 0.45));
+function dockStep(b, wind, dt, ext, depthAt) {
+  const P = BOAT.dock, m = BOAT.mass, rho = 1025, mx = 0.06 * m, my = 0.9 * m, Iz = m * P.rz * P.rz * 1.5;
+  const u = b.u, v = b.v, r = b.r;
+  // engine and gear
+  const want = b.thr > 0.06 ? 1 : b.thr < -0.06 ? -1 : 0;
+  if (want !== b.gear) {
+    if (b.gear !== 0) { b.gear = 0; b.gearT = 0; b.clunk = 1; }
+    else { b.gearT += dt; if (want !== 0 && b.gearT > 0.35 && b.rpm < P.idle + 350) { b.gear = want; b.clunk = 1; } }
+  } else b.gearT = 0;
+  const lever = Math.max(0, (Math.abs(b.thr) - 0.1) / 0.9);
+  const rpmT = !b.engOn ? 0 : P.idle + (P.max - P.idle) * (b.gear !== 0 && want === b.gear ? lever : 0);
+  b.rpm += (rpmT - b.rpm) * Math.min(1, dt * (rpmT > b.rpm ? 1.8 : 2.6));
+  const n = b.rpm / P.max;
+  let T = 0;
+  if (b.engOn && b.gear > 0) T = P.T0 * n * n * (1 - 0.22 * Math.max(0, u) / 3);
+  else if (b.engOn && b.gear < 0) T = -P.T0 * P.astern * n * n * (1 - 0.2 * Math.max(0, -u) / 2);
+  b.thrust = T;
+  let X = T, Y = 0, N = 0;
+  { const f = 1 / (1 + (u / 0.9) ** 2), Ypw = (T < 0 ? -1 : 0.25) * P.pw * Math.abs(T) * f; Y += Ypw; N += P.rudX * 0.9 * Ypw; } // the walk acts on the run of the hull aft
+  // rudder (flow relative to it; ahead thrust adds the wash)
+  { const wash2 = T > 0 ? P.wash * 2 * T / (rho * P.rudA) : 0; // the share of the thrust's momentum the rudder can turn
+    const ue = u >= 0 ? Math.sqrt(u * u + wash2) : Math.sqrt(wash2) - Math.abs(u);
+    b.wash = T > 0 ? Math.sqrt(2 * T / (rho * P.Ap)) : -Math.sqrt(-2 * T / (rho * P.Ap));
+    const wx = -ue, wy = -(v + P.rudX * r), d = b.rudder, sn = Math.sin(d), cs = Math.cos(d), w2 = wx * wx + wy * wy;
+    if (w2 > 1e-6) {
+      const wn = wx * sn + wy * cs, F = 0.5 * rho * P.rudA * w2 * dockCn(wn / Math.sqrt(w2));
+      X += sn * F; Y += cs * F; N += P.rudX * cs * F;
+    }
+    X -= (BOAT.rudDrag || 0) * 0.3 * d * d * u * Math.abs(u); }
+  // bow thruster (b.bt −1 port … 1 starboard), loses its grip with speed
+  if (b.btOn && b.bt) { const Ft = b.bt * P.thr / (1 + (u / 1.0) ** 2); Y += Ft; N += P.thrX * Ft; }
+  // hull
+  X -= P.Xu * u + (u >= 0 ? BOAT.fric * u * u + BOAT.wave * Math.pow(u / BOAT.vh, 6) : -BOAT.fric * 3 * u * u); // astern: a blunt transom first
+  const kl = BOAT.lat[0] * Math.abs(u), Yh = -(P.Yv * v + P.Yvv * v * Math.abs(v)) - kl * v;
+  Y += Yh;
+  const L = P.Lh;
+  N += -(P.Nr * r + P.Nrr * r * Math.abs(r) + P.Nur * Math.abs(u) * r) + Math.sign(u) * 0.12 * L * (-kl * v) - 0.3 * (my - mx) * u * v;
+  // wind on hull and rig
+  const ps = Math.sin(b.heading * D2R), pc = Math.cos(b.heading * D2R), fx = ps, fz = -pc, rx = pc, rz = ps;
+  const ax = wind.vx - (u * fx + v * rx), az = wind.vz - (u * fz + v * rz);
+  const af = ax * fx + az * fz, as = ax * rx + az * rz, aw = Math.hypot(af, as) + 1e-6;
+  b.aws = aw; b.awa = Math.atan2(-as, -af) * R2D;
+  const qa = 0.5 * 1.225 * aw;
+  const Xw = qa * P.AF * 0.7 * af, Yw = qa * P.AL * 0.9 * as, xce = P.xCE + 0.12 * L * (-af / aw);
+  X += Xw; Y += Yw; N += xce * Yw;
+  b.side = Yw; b.drive = T;
+  if (ext) { X += ext.X; Y += ext.Y; N += ext.N; }
+  // integrate (with the added masses and their coupling)
+  b.u += ((X + (m + my) * v * r) / (m + mx)) * dt;
+  b.v += ((Y - (m + mx) * u * r) / (m + my)) * dt;
+  b.r += (N / Iz) * dt;
+  // heel: a little from the wind on the rig
+  const hT = Yw * P.hW / (m * 9.81 * BOAT.GM);
+  b.heelRate = 0; b.heel += (hT - b.heel) * Math.min(1, dt * 1.5);
+  b.boom += (0 - b.boom) * Math.min(1, dt * 2); b.jibAng = 0; b.mainAoA = b.jibAoA = 0;
+  b.heading = (b.heading + b.r * R2D * dt + 360) % 360;
+  b.x += (b.u * fx + b.v * rx) * dt; b.z += (b.u * fz + b.v * rz) * dt;
+  b.aground = false;
+  if (depthAt) {
+    const d = depthAt(b.x, b.z);
+    if (d > -BOAT.draft) { b.aground = true; const k = Math.min(1, (d + BOAT.draft) / 1.2); b.u *= 1 - Math.min(1, dt * (2 + 8 * k)); b.v *= 1 - Math.min(1, dt * 4); b.r *= 1 - Math.min(1, dt * 3); }
+  }
+}
+if (typeof module !== 'undefined') module.exports = { BOATS, dockStep, catRM, armAng, armCG, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };

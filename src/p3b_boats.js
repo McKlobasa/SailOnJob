@@ -1,6 +1,7 @@
 // ---------- boat 1: 31 ft cruiser (modern GRP production boat: rounded coachroof and coamings, teak-slatted seats,
 // cockpit table, nav pod on the binnacle, instruments on the aft bulkhead, lines led aft to clutches)
 BUILDERS.cruiser = () => {
+  const levers = [], engTex = [];
   const H = { z0: -4.75, loa: 9.45,
     sheer: t => 0.93 + 0.38 * Math.pow(1 - t, 2.4) + 0.06 * Math.pow(t, 4),
     halfBeam: t => t < 0.62 ? 1.66 * Math.pow(Math.sin(Math.max(t, 0) / 0.62 * Math.PI / 2), 0.8) : 1.66 * (1 - 0.14 * ((t - 0.62) / 0.38) ** 2),
@@ -139,9 +140,9 @@ BUILDERS.cruiser = () => {
   { const ap = new THREE.Group(); ap.position.set(CW - 0.02, DK - 0.04, 3.85); ap.rotation.y = -Math.PI / 2; yacht.add(ap);
     rbox(0.14, 0.16, 0.04, 0.012, housing, 0, 0, -0.01, ap); const apS = screenMesh(0.11, 0.08, 160, 116, ap); apS.m.position.set(0, 0.026, 0.0115); screens.push(['pilot', apS]);
     for (let k = 0; k < 4; k++) rbox(0.022, 0.016, 0.012, 0.004, k === 1 ? std({ color: 0xa83228, roughness: 0.5 }) : knob, -0.042 + k * 0.028, -0.05, 0.01, ap, false);
-    const epm = mesh(new THREE.PlaneGeometry(0.22, 0.165), std({ map: engineTex(), roughness: 0.3 }), yacht, false); epm.position.set(-(CW - 0.017), DK - 0.06, 3.85); epm.rotation.y = Math.PI / 2;
+    const engT = engineTex(); engTex.push(engT); const epm = mesh(new THREE.PlaneGeometry(0.22, 0.165), std({ map: engT, roughness: 0.3 }), yacht, false); epm.position.set(-(CW - 0.017), DK - 0.06, 3.85); epm.rotation.y = Math.PI / 2;
     const th = new THREE.Group(); th.position.set(0.075, SOLE + 0.6, 3.52); yacht.add(th);
-    rbox(0.03, 0.16, 0.12, 0.01, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = 0.02; lv.rotation.x = -0.35; th.add(lv);
+    rbox(0.03, 0.16, 0.12, 0.01, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = 0.02; lv.rotation.x = -0.35; th.add(lv); levers.push(lv);
     rod([0, 0, 0], [0.05, 0.16, 0], 0.009, M.metal, lv); mesh(new THREE.SphereGeometry(0.022, 12, 8), knob, lv).position.set(0.05, 0.17, 0); }
   { // instrument displays on the aft bulkhead either side of the companionway
     ['wind', 'spd', 'dpt', 'hdg'].forEach((k, n) => { const x = [-0.69, -0.5, 0.5, 0.69][n], y = ROOF - 0.2;
@@ -181,7 +182,7 @@ BUILDERS.cruiser = () => {
     mainMat: std({ map: sailTex({ base: '#f4f1e9', seam: 'rgba(140,128,108,0.45)', battens: [0.2, 0.4, 0.6, 0.8], reefs: [0.11, 0.22], text: 'O W', textCol: 'rgba(70,90,120,0.75)' }), roughness: 0.82, side: THREE.DoubleSide }),
     jibMat: std({ map: sailTex({ base: '#f4f1e9', seam: 'rgba(140,128,108,0.45)', uv: '#23395a', seed: 3 }), roughness: 0.82, side: THREE.DoubleSide }) });
   navLights([0.17, H.sheer(0.012) + 0.7, zOf(0.012)], [0.38, H.sheer(1) + 0.76, zOf(1) - 0.05], [0, 15.3, MAST_Z]);
-  return { rig, wheels, compass, rudders: [rudderG], flag, inst: screenInst(screens), glow: [glowGlass], lamps: [saloonLamp], lights: [saloonLight], helmEye: V(0, SOLE + 1.6, 4.22), cam: { dist: 30, h: 4.5 }, sternZ: 4.6, halfLen: 3.4, halfBeam: 1.4, wakeW: 1, shadow: 14, mastH: 15 };
+  return { rig, wheels, compass, rudders: [rudderG], flag, inst: screenInst(screens), glow: [glowGlass], lamps: [saloonLamp], lights: [saloonLight], levers, engTex, helmEye: V(0, SOLE + 1.6, 4.22), cam: { dist: 30, h: 4.5 }, sternZ: 4.6, halfLen: 3.4, halfBeam: 1.4, wakeW: 1, shadow: 14, mastH: 15 };
 };
 
 // ---------- boat 2: J-class sloop (1930s America's Cup type, ~40 m)
@@ -310,6 +311,7 @@ BUILDERS.jclass = () => {
 
 // ---------- boat 3: aluminium expedition yacht, 45 ft, hard chine, centreboard, deck saloon
 BUILDERS.garcia = () => {
+  const levers = [], engTex = [];
   const H = { z0: -6.95, loa: 13.9, chine: true,
     sheer: t => 1.62 + 0.48 * Math.pow(1 - t, 2),
     halfBeam: t => t < 0.6 ? 2.25 * Math.pow(Math.sin(t / 0.6 * Math.PI / 2), 0.72) : 2.25 - 0.22 * ((t - 0.6) / 0.4) ** 2,
@@ -404,10 +406,10 @@ BUILDERS.garcia = () => {
     rod([x - sd * 0.17, gy - 0.05, gz], [x - sd * 0.27, gy - 0.05, gz + 0.04], 0.012, M.metal);
     // throttle / gear lever on the outboard face of the pedestal
     const th = new THREE.Group(); th.position.set(x + sd * 0.085, SOLE + 0.62, 5.55); yacht.add(th);
-    box(0.03, 0.16, 0.12, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = sd * 0.02; lv.rotation.x = -0.35; th.add(lv);
+    box(0.03, 0.16, 0.12, M.metal, 0, 0, 0, th); const lv = new THREE.Group(); lv.position.x = sd * 0.02; lv.rotation.x = -0.35; th.add(lv); levers.push(lv);
     rod([0, 0, 0], [sd * 0.05, 0.16, 0], 0.009, M.metal, lv); mesh(new THREE.SphereGeometry(0.022, 12, 8), knob, lv).position.set(sd * 0.05, 0.17, 0);
     // engine panel low on the coaming beside the wheel
-    const ep = engineTex();
+    const ep = engineTex(); engTex.push(ep);
     const epm = mesh(new THREE.PlaneGeometry(0.22, 0.165), std({ map: ep, roughness: 0.3 }), yacht, false); epm.position.set(sd * (CW - 0.02), SOLE + 0.34, 5.35); epm.rotation.y = -sd * Math.PI / 2;
   }
   { // instrument pod hung from the hard-top's aft edge
@@ -492,5 +494,5 @@ BUILDERS.garcia = () => {
     mainMat: std({ map: sailTex({ base: '#f2f2ee', seam: 'rgba(120,120,115,0.4)', battens: [0.17, 0.34, 0.51, 0.68, 0.85], full: true, reefs: [0.12, 0.24, 0.36], seed: 8 }), roughness: 0.82, side: THREE.DoubleSide }),
     jibMat: std({ map: sailTex({ base: '#f2f2ee', seam: 'rgba(120,120,115,0.4)', uv: '#23395a', seed: 9 }), roughness: 0.82, side: THREE.DoubleSide }) });
   navLights([0.2, H.sheer(0.02) + 0.82, zOf(0.02)], [0, ay + 2.3, AZ + 0.2], [0, 21.7, MAST_Z]);
-  return { rig, wheels, compass, rudders, spin, flag, glow: [glowGlass, aftGlass], lamps: [saloonLamp], lights: [saloonLight], inst, helmEye: V(1.0, SOLE + 1.62, 6.18), cam: { dist: 40, h: 6.5 }, sternZ: 6.9, halfLen: 6.0, halfBeam: 2.2, wakeW: 1.35, shadow: 18, mastH: 21 };
+  return { rig, wheels, compass, rudders, spin, flag, glow: [glowGlass, aftGlass], lamps: [saloonLamp], lights: [saloonLight], inst, levers, engTex, helmEye: V(1.0, SOLE + 1.62, 6.18), cam: { dist: 40, h: 6.5 }, sternZ: 6.9, halfLen: 6.0, halfBeam: 2.2, wakeW: 1.35, shadow: 18, mastH: 21 };
 };

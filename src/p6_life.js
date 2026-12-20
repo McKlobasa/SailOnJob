@@ -13,6 +13,8 @@ const LIFE = {
     dolphin: { tint: [0.48, 0.51, 0.57], len: 2.0, every: [180, 360], first: 50, spin: 1 }, whale: { every: [800, 1300], first: 520 },
     fish: { kind: 'flying', every: [5, 13] }, turtle: { every: [240, 480], first: 110 }, seals: 0 },
 };
+LIFE.harbour = Object.assign({}, LIFE.adriatic, { whale: { every: [1e7, 1e7], first: 1e7 }, dolphin: Object.assign({}, LIFE.adriatic.dolphin, { every: [900, 1800], first: 600 }) }); // gulls on the quay, no whales in the basin
+
 const SPECIES = {
   gull: { span: 1.4, belly: [0.96, 0.96, 0.95], back: [0.95, 0.95, 0.94], wing: [0.64, 0.67, 0.7], tip: [0.07, 0.07, 0.08], beak: [0.92, 0.75, 0.2], L: 0.42, cIn: 0.17, cOut: 0.09, sweep: 0.07, tail: 'fan', tl: 0.1, rate: 2.6, amp: 0.85, glide: 0.5, dih: 0.12, speed: 11, call: 1 },
   kittiwake: { span: 1.0, belly: [0.97, 0.97, 0.96], back: [0.96, 0.96, 0.95], wing: [0.72, 0.74, 0.77], tip: [0.04, 0.04, 0.05], beak: [0.9, 0.85, 0.3], L: 0.42, cIn: 0.16, cOut: 0.08, sweep: 0.08, tail: 'fan', tl: 0.09, rate: 3.3, amp: 0.85, glide: 0.4, dih: 0.1, speed: 11, call: 1.35 },

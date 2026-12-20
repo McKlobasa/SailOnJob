@@ -334,9 +334,9 @@ function binnacle(x, sole, z, top, compass) {
 
 // ---------- hull: lofted from sheer, half-beam and keel-line functions; painted stripes in the shader
 let lastHull = null; // the hull the current builder lofted (used by the boat–water effects)
-function hullGeometry(H) {
+function hullGeometry(H, S = 72, R = 30) {
   lastHull = H;
-  const S = 72, R = 30, pos = [], sh = [], idx = [], zOf = t => H.z0 + t * H.loa;
+  const pos = [], sh = [], idx = [], zOf = t => H.z0 + t * H.loa;
   const strip = (ptf, side) => {
     const b0 = pos.length / 3;
     for (let i = 0; i <= S; i++) { const t = i / S, z = zOf(t), fb = H.sheer(t); for (let j = 0; j <= R; j++) { const [x, y] = ptf(t, j / R); pos.push(side * x, y, z); sh.push(fb); } }
@@ -576,9 +576,19 @@ function screenInst(screens) { // live helm electronics: redraws the canvas scre
   };
 }
 
-function engineTex() { // engine panel: rev counter and temperature gauge, warning lamps
-  return canvasTex(128, 96, (g, w, h) => { g.fillStyle = '#16191c'; g.fillRect(0, 0, w, h); for (const [cx, l] of [[34, 'RPM'], [94, '°C']]) { g.fillStyle = '#e8ecef'; g.beginPath(); g.arc(cx, 40, 24, 0, 7); g.fill(); g.strokeStyle = '#333'; g.lineWidth = 2; for (let k = 0; k < 9; k++) { const a = -2.3 + k * 0.575; g.beginPath(); g.moveTo(cx + Math.sin(a) * 22, 40 - Math.cos(a) * 22); g.lineTo(cx + Math.sin(a) * 17, 40 - Math.cos(a) * 17); g.stroke(); } g.strokeStyle = '#c0392b'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, 40); g.lineTo(cx - 14, 52); g.stroke(); g.fillStyle = '#9aa'; g.font = '11px sans-serif'; g.textAlign = 'center'; g.fillText(l, cx, 80); } for (const [cx, c] of [[20, '#3a3'], [108, '#d33']]) { g.fillStyle = c; g.beginPath(); g.arc(cx, 88, 4, 0, 7); g.fill(); } });
+function engineDraw(g, w, h, rpm) { // engine panel: rev counter (0–4000) and temperature gauge, warning lamps
+  g.fillStyle = '#16191c'; g.fillRect(0, 0, w, h);
+  for (const [cx, l] of [[34, 'RPM'], [94, '°C']]) {
+    g.fillStyle = '#e8ecef'; g.beginPath(); g.arc(cx, 40, 24, 0, 7); g.fill(); g.strokeStyle = '#333'; g.lineWidth = 2;
+    for (let k = 0; k < 9; k++) { const a = -2.3 + k * 0.575; g.beginPath(); g.moveTo(cx + Math.sin(a) * 22, 40 - Math.cos(a) * 22); g.lineTo(cx + Math.sin(a) * 17, 40 - Math.cos(a) * 17); g.stroke(); }
+    const a = l === 'RPM' ? -2.3 + 4.6 * Math.min(1, rpm / 4000) : rpm > 0 ? 0.2 : -2.3;
+    g.strokeStyle = '#c0392b'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, 40); g.lineTo(cx + Math.sin(a) * 18, 40 - Math.cos(a) * 18); g.stroke();
+    g.fillStyle = '#9aa'; g.font = '11px sans-serif'; g.textAlign = 'center'; g.fillText(l, cx, 80);
+  }
+  for (const [cx, c] of [[20, rpm > 0 ? '#3c3' : '#353'], [108, rpm > 0 ? '#422' : '#e33']]) { g.fillStyle = c; g.beginPath(); g.arc(cx, 88, 4, 0, 7); g.fill(); }
 }
+function engineTex() { return canvasTex(128, 96, (g, w, h) => engineDraw(g, w, h, 0)); }
+function engineRedraw(t, rpm) { const r = Math.round(rpm / 25); if (t.userData.r === r) return; t.userData.r = r; engineDraw(t.image.getContext('2d'), 128, 96, rpm); t.needsUpdate = true; }
 
 // ---------- small reusable fittings
 function roundRect(w, h, r) { const s = new THREE.Shape(), x = -w / 2, y = -h / 2; s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h); s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s; }

@@ -133,10 +133,39 @@ MAPS.odyssey = {
     { id: 'ithaca', name: 'Ithaca', x: -32200, z: -200, r: 3800, text: 'Rocky Ithaca, good for goats. After twenty years, home.' },
   ],
 };
+// Harbour mode: one island with a town quay for stern-to docking (see p9_harbour.js); the quay site is found on the
+// island's coast at buildIslandData time and the terrain carved round it (harbCarve)
+MAPS.harbour = Object.assign({}, MAPS.adriatic, {
+  name: 'Harbour', short: 'Stern-to docking: back into a tight berth on the town quay', dock: true, start: 15,
+  intro: 'A small Dalmatian town on a summer afternoon. The riva is full of yachts moored stern-to, and the marinero is waving you into the last free slot.',
+  islands: [
+    { name: 'Luka', x: 0, z: 0, R: 1500, asp: 1.7, rot: 0.35, peak: 150, village: 1, seed: 11, harbour: { bearing: 200, L: 110 } },
+    { name: 'Školjić', x: 900, z: 2600, R: 380, asp: 1.5, rot: 1.2, peak: 22, seed: 23 },
+    { name: 'Galebica', x: 6500, z: 5200, R: 2400, asp: 2.4, rot: -0.4, peak: 230, village: 1, seed: 37 },
+  ],
+});
 let MAP = MAPS.adriatic, MAP_ID = 'adriatic';
 let ISL = [];
 const BERGS = []; // {x, z, r (collision), R, H}
-function islandH(I, lx, lz) {
+function islandH(I, lx, lz) { const h = islandH0(I, lx, lz); return I.harb ? harbCarve(I.harb, lx, lz, h) : h; }
+function harbSite(I) { // where the town quay goes: on the coast in the configured direction, facing out to sea
+  const cfg = I.harbour, a = cfg.bearing * D2R, dx = Math.sin(a), dz = -Math.cos(a);
+  let r = 0; while (r < I.R * 1.8 && islandH0(I, dx * r, dz * r) > 0.3) r += 5;
+  const sx = dx * r, sz = dz * r, e = 25;
+  const gx = islandH0(I, sx + e, sz) - islandH0(I, sx - e, sz), gz = islandH0(I, sx, sz + e) - islandH0(I, sx, sz - e), gl = Math.hypot(gx, gz);
+  let nx = 0.5 * dx + 0.5 * (gl > 1e-3 ? -gx / gl : dx), nz = 0.5 * dz + 0.5 * (gl > 1e-3 ? -gz / gl : dz); const nl = Math.hypot(nx, nz); nx /= nl; nz /= nl;
+  const qx = sx + nx * 14, qz = sz + nz * 14, ex = nz, ez = -nx, L = cfg.L;
+  let W = 16; for (let hx = -L / 2 - 10; hx <= L / 2; hx += 8) { let w = 0; while (w < 150 && islandH0(I, qx + ex * hx - nx * w, qz + ez * hx - nz * w) < 1.4) w += 4; W = Math.max(W, w + 6); }
+  return { qx, qz, nx, nz, ex, ez, L, W: Math.min(W, 150), mole: 70, town: [qx - nx * (Math.min(W, 150) + 70), qz - nz * (Math.min(W, 150) + 70)] };
+}
+function harbCarve(hb, lx, lz, h) { // deep basin off the quay, filled ground under the quay and the mole
+  const dx = lx - hb.qx, dz = lz - hb.qz, hx = dx * hb.ex + dz * hb.ez, hz = dx * hb.nx + dz * hb.nz, L2 = hb.L / 2;
+  if (hz > -3 && hz < 150 && Math.abs(hx) < L2 + 70) { const w = smooth(L2 + 70, L2 + 25, Math.abs(hx)) * smooth(150, 105, hz) * smooth(-3, 0.5, hz); h = lerp(h, Math.min(h, -7.5 - hz * 0.02), w); }
+  if (hz <= 0.5 && hz > -hb.W - 3 && hx > -L2 - 9.5 && hx < L2 + 0.5) h = Math.max(h, 1.0);
+  if (hx > -L2 - 9.5 && hx < -L2 + 0.5 && hz > -hb.W && hz < hb.mole + 0.5) h = Math.max(h, 1.0);
+  return h;
+}
+function islandH0(I, lx, lz) {
   if (I.kind === 'coast') { if (Math.abs(lx) > I.E + 1) return -40; return coastH(I.x + lx, I.z + lz); }
   const c = Math.cos(I.rot), s = Math.sin(I.rot), sd = I.seed, k = I.kind || 'hill';
   let u = (lx * c + lz * s) / I.R, w = (-lx * s + lz * c) / (I.R / I.asp);
@@ -180,6 +209,7 @@ function islandH(I, lx, lz) {
 function buildIslandData() {
   for (const I of ISL) {
     I.E = I.kind === 'coast' ? I.E : I.R * (I.kind === 'volcano' ? 1.5 : 1.3);
+    I.harb = null; if (I.harbour) I.harb = harbSite(I);
     I.N = Math.max(96, Math.min(300, Math.round(2 * I.E / 26)));
     const N = I.N, n1 = N + 1, H = new Float32Array(n1 * n1), st = 2 * I.E / N;
     for (let iy = 0; iy <= N; iy++) for (let ix = 0; ix <= N; ix++) H[iy * n1 + ix] = islandH(I, -I.E + ix * st, -I.E + iy * st);
@@ -212,8 +242,8 @@ let windMeanFrom = 315, Hs = 0.4, Hsw = 0.5, seaFast = 0; // wind sea and swell 
 const waveU = { D: [], A: new Float32Array(NW), K: new Float32Array(NW), Q: new Float32Array(NW), P: new Float32Array(NW) };
 const SEA_OFFS = [0, -27, 21, -38, 33, -12, 47, -55, 14, -31], SWELL_C = [[1, 0, 1], [0.74, 0.22, 0.6], [1.3, -0.14, 0.45]];
 // per map: how open the water is (0 sheltered … 1 open ocean), swell height (m), gustiness (0 … 1)
-const SEA_DEF = { adriatic: [0.4, 0.55, 0.45], arctic: [0.6, 0.4, 0.5], tropic: [0.75, 1.0, 0.4], odyssey: [0.5, 0.55, 0.5] };
-const seaTarget = () => { const u = wind.base * (1 + 0.15 * (weather.gust || 0)); return Math.min(9, lerp(0.15, 1, weather.sea) * 0.0246 * u * u + 0.05); };
+const SEA_DEF = { harbour: [0, 0, 0.3], adriatic: [0.4, 0.55, 0.45], arctic: [0.6, 0.4, 0.5], tropic: [0.75, 1.0, 0.4], odyssey: [0.5, 0.55, 0.5] };
+const seaTarget = () => { const u = wind.base * (1 + 0.15 * (weather.gust || 0)); return MAP.dock ? Math.min(0.22, 0.05 + 0.0012 * u * u) : Math.min(9, lerp(0.15, 1, weather.sea) * 0.0246 * u * u + 0.05); }; // a harbour basin only gets a ripple
 function setupWaves(rng, fromDeg) {
   WAVES.length = 0; waveU.D.length = 0;
   const to = (fromDeg + 180) * D2R;

@@ -36,8 +36,8 @@ function startPosition() {
 
 // ---------- save / load (one viewer's convenience)
 const saveKey = () => MAP_ID === 'adriatic' ? 'openwater.voyage.v1' : 'openwater.voyage.v1.' + MAP_ID;
-function save() { if (!started) return; try { localStorage.setItem(saveKey(), JSON.stringify({ x: B.x, z: B.z, heading: B.heading, hours, simT, main: B.main, jib: B.jib, reef: B.reef, track: track.slice(-600) })); } catch (e) { } }
-function loadSave() { try { return JSON.parse(localStorage.getItem(saveKey()) || 'null'); } catch (e) { return null; } }
+function save() { if (!started || MAP.dock) return; try { localStorage.setItem(saveKey(), JSON.stringify({ x: B.x, z: B.z, heading: B.heading, hours, simT, main: B.main, jib: B.jib, reef: B.reef, track: track.slice(-600) })); } catch (e) { } }
+function loadSave() { if (MAP.dock) return null; try { return JSON.parse(localStorage.getItem(saveKey()) || 'null'); } catch (e) { return null; } }
 
 // ---------- sky update
 const sky = { el: 0, lastCube: -1, sun: [0, 1, 0], exposure: 1 };
@@ -142,7 +142,7 @@ function applyWeather() {
 // ---------- world build / teardown
 let ripTex = null, atlasTex = null;
 function clearWorld() {
-  world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach(m => m.dispose()); });
   world.clear(); glowPts.length = 0; glowMats.length = 1; iceSmall = null;
   if (ripTex) ripTex.dispose(); if (atlasTex) atlasTex.dispose();
   for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; I.trees = null; }
@@ -160,6 +160,7 @@ function build(id) {
   buildIslandData();
   ripTex = makeRippleTex(rng);
   atlasTex = buildIslands(rng);
+  HB.built = false; HB.nbs.length = 0; if (MAP.dock) buildHarbour();
   detailReset();
   if (MAP.style === 'greek') buildMyth(rng);
   buildBergs(rng);
@@ -199,6 +200,7 @@ addEventListener('keydown', e => {
   if (!started) { if (k === 'enter' || k === ' ') { $('go').click(); e.preventDefault(); } return; }
   keys[k] = true;
   if (['arrowleft', 'arrowright', 'a', 'd'].includes(k)) rudderHold = false;
+  if (HB.on && dockKey(k, e)) { if (k.startsWith('arrow') || k === ' ') e.preventDefault(); return; }
   if (k === 'm') toggleChart();
   if (k === 'v') toggleView();
   if (k === 'h') toggleHud();
@@ -207,28 +209,41 @@ addEventListener('keydown', e => {
   if (k === 'r') cycleReef();
   if (k === 'x') toggleWeather();
   if (k === 'l') toggleLook();
-  if (k === 'escape') { if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); else if (!$('look').hidden) toggleLook(); }
+  if (k === 'escape') { if (!$('hbP').hidden) toggleHarbour(); else if (!$('chart').hidden) toggleChart(); else if (!$('wx').hidden) toggleWeather(); else if (!$('look').hidden) toggleLook(); }
   if ('1234'.includes(k) && k.length === 1) setVoyage([1, 2, 4, 8]['1234'.indexOf(k)]);
   if (k.startsWith('arrow') || k === ' ') e.preventDefault();
 });
 addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+function dockKey(k, e) { // harbour mode keys; true = handled here
+  if (['a', 'd', 'arrowleft', 'arrowright'].includes(k)) { if (!e.repeat && !e.shiftKey) hbNudge(k === 'd' || k === 'arrowright' ? 1 : -1); HB.centre = false; return true; }
+  if (k === 'v') { toggleView(); return true; }
+  if (k === 'o') { setView(opt.view === 'top' ? 'helm' : 'top'); return true; }
+  if (k === 'b') { toggleHarbour(); return true; }
+  if (k === '1') { hbLinesKey(); return true; }
+  if (k === '2') { hbLazyKey(); return true; }
+  if (k === 'm') { toast('No chart needed in the harbour. Press B for the harbour settings'); return true; }
+  return ['3', '4', 'r', 't', 'y', 'w', 's', 'q', 'e', 'n', 'c', 'arrowup', 'arrowdown', ' '].includes(k);
+}
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 const cam = { yaw: 0.35, pitch: 0.2, dist: 30, hy: 0, hp: 0, follow: 0, drag: null };
 const touches = new Map(); let pinch0 = 0, pinchD = 0;
-canvas.addEventListener('pointerdown', e => { touches.set(e.pointerId, [e.clientX, e.clientY]); cam.drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); lastInput = performance.now(); $('tr').classList.remove('open');
+canvas.addEventListener('contextmenu', e => { if (HB.on) e.preventDefault(); });
+canvas.addEventListener('pointerdown', e => { if (HB.on && e.button === 2) { HB.wdrag = e.clientX; canvas.setPointerCapture(e.pointerId); return; } touches.set(e.pointerId, [e.clientX, e.clientY]); cam.drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); lastInput = performance.now(); $('tr').classList.remove('open');
   if (touches.size === 2) { const [a, b] = [...touches.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); pinchD = cam.dist; } });
 canvas.addEventListener('pointercancel', e => { touches.delete(e.pointerId); if (!touches.size) cam.drag = null; });
 canvas.addEventListener('pointermove', e => {
+  if (HB.wdrag != null) { HB.wheel = Math.max(-0.6, Math.min(0.6, HB.wheel + (e.clientX - HB.wdrag) / 420 * 0.6)); HB.wdrag = e.clientX; HB.wheelV = 0; HB.centre = false; return; }
   if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
   if (touches.size === 2) { const [a, b] = [...touches.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch0 > 10) cam.dist = Math.max(BT.cam.dist * 0.3, Math.min(BT.cam.dist * 5, pinchD * pinch0 / d)); return; }
   if (!cam.drag) return; const dx = e.clientX - cam.drag[0], dy = e.clientY - cam.drag[1]; cam.drag = [e.clientX, e.clientY];
   if (opt.view === 'chase') { cam.yaw -= dx * 0.005; cam.pitch = Math.max(-0.05, Math.min(1.3, cam.pitch + dy * 0.004)); }
-  else { cam.hy -= dx * 0.004; cam.hp = Math.max(-0.6, Math.min(0.8, cam.hp - dy * 0.004)); }
+  else { cam.hy -= dx * 0.004; cam.hp = Math.max(-0.6, Math.min(0.8, cam.hp - dy * 0.004)); HB.lookT = performance.now(); }
 });
-canvas.addEventListener('pointerup', e => { touches.delete(e.pointerId); if (touches.size === 1) cam.drag = [...touches.values()][0]; else if (!touches.size) cam.drag = null; });
+canvas.addEventListener('pointerup', e => { if (HB.wdrag != null && e.button === 2) { HB.wdrag = null; return; } touches.delete(e.pointerId); if (touches.size === 1) cam.drag = [...touches.values()][0]; else if (!touches.size) cam.drag = null; });
 canvas.addEventListener('wheel', e => { cam.dist = Math.max(BT.cam.dist * 0.3, Math.min(BT.cam.dist * 5, cam.dist * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
 
-function toggleView() { opt.view = opt.view === 'chase' ? 'helm' : 'chase'; camera.near = opt.view === 'helm' ? 0.05 : 0.3; camera.updateProjectionMatrix(); cam.hy = 0; cam.hp = -0.2; toast(opt.view === 'helm' ? 'At the helm' : 'Following the boat'); syncButtons(); }
+function setView(v) { opt.view = v; camera.near = v === 'helm' ? 0.05 : 0.3; camera.updateProjectionMatrix(); cam.hy = 0; cam.hp = -0.2; HB.lookT = -1e9; toast({ helm: 'At the helm', chase: 'Following the boat', top: 'Looking down from above' }[v]); syncButtons(); }
+function toggleView() { const o = HB.on ? ['helm', 'chase', 'top'] : ['chase', 'helm']; setView(o[(o.indexOf(opt.view) + 1) % o.length]); }
 function toggleHud() { opt.hud = !opt.hud; $('hud').classList.toggle('off', !opt.hud); $('bShow').hidden = opt.hud; $('tr').classList.remove('open'); }
 function toggleHelm() { opt.helm = !opt.helm; opt.helmTarget = B.heading; toast(opt.helm ? `Autohelm holding ${Math.round(B.heading)}° — A/D to adjust` : 'Autohelm off — you have the helm'); syncButtons(); }
 function toggleAutoTrim() { opt.autoTrim = !opt.autoTrim; toast(opt.autoTrim ? 'Sails trim themselves' : 'You are trimming the sails'); syncButtons(); }
@@ -239,6 +254,7 @@ function setVoyage(v) { voyage = v; syncButtons(); toast(v === 1 ? 'Real time' :
 const kn = 1.94384;
 let prevAwaSign = 0, prevAbsAwa = 90, trackT = 0, catEase = 0, foilEase = 0;
 function physics(dt) {
+  if (HB.on) { dockPhysics(dt); return; }
   // steering
   const steer = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
   if (opt.helm) {
@@ -378,7 +394,7 @@ function updateVisuals(dtR) {
   boat.rotation.set(pose.pitch, -hr, -(B.heel + pose.roll));
   updateSails(B, simT);
   if (BT.wakeAt) { const w = BT.wakeAt(B); updateWake(B, simT, lx + rx * w.x - fx * w.z, lz + rz * w.x - fz * w.z, w.tw, w.k, w.ws); }
-  else updateWake(B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
+  else updateWake(HB.on ? dockWakeBoat() : B, simT, lx - fx * BT.sternZ, lz - fz * BT.sternZ);
   updateBoatWater(B, simT, Math.min(0.1, dtR * (running ? voyage : 1)));
   bakeFoam(lx, lz);
   // camera
@@ -398,7 +414,7 @@ function updateVisuals(dtR) {
     camera.position.y = Math.max(camera.position.y, wh + 1.2);
     camera.lookAt(camLook);
     if (camLife) { const t = simT; camera.rotateY(0.0045 * Math.sin(t * 0.23) + 0.0025 * Math.sin(t * 0.61 + 1.3)); camera.rotateX(0.003 * Math.sin(t * 0.31 + 0.7) + 0.0018 * Math.sin(t * 0.83 + 2.1)); }
-  } else {
+  } else if (opt.view === 'top') { dockCamTop(dtR, lx, lz); camOff.ok = false; } else {
     boat.updateMatrixWorld(true);
     eye.copy(BT.helmEye); boat.localToWorld(eye); camera.position.copy(eye);
     camera.rotation.order = 'YXZ';
@@ -414,4 +430,5 @@ function updateVisuals(dtR) {
   const md = U.uMoon.value; moonLight.position.set(lx + md.x * 60, md.y * 60, lz + md.z * 60); moonLight.target.position.set(lx, 0, lz);
   for (const g of glowMats) g.uniforms.uPx.value = renderer.getPixelRatio();
   updateDetail();
+  dockVisuals(dtR);
 }

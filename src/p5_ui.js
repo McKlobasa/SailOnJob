@@ -96,13 +96,14 @@ function updateHud(dtR) {
   sagaCheck();
   const hh = ((hours % 24) + 24) % 24; $('clock').textContent = `${String(Math.floor(hh)).padStart(2, '0')}:${String(Math.floor(hh % 1 * 60)).padStart(2, '0')}`;
   $('where').textContent = where();
-  $('nSpd').textContent = `${(Math.max(0, B.u) * kn).toFixed(1)} kn`; $('nHdg').textContent = `${Math.round(B.heading)}°`;
+  $('nSpd').textContent = HB.on ? `${B.u < -0.03 ? '−' : ''}${(Math.abs(B.u) * kn).toFixed(1)} kn` : `${(Math.max(0, B.u) * kn).toFixed(1)} kn`; $('nHdg').textContent = `${Math.round(B.heading)}°`;
   $('nTws').textContent = `${Math.round(wind.tws * kn)} kn ${compass(wind.from)}`; $('nHeel').textContent = `${Math.round(Math.abs(B.heel * R2D))}°`;
   if (!sliding.sMain) $('sMain').value = B.main; if (!sliding.sJib) $('sJib').value = B.jib;
   if (!sliding.sRud) $('sRud').value = B.rudder / 0.6; $('rudTxt').textContent = `${Math.round(B.rudder * R2D)}°`;
   if (!$('wx').hidden) syncWeather(false);
   drawDial(); drawTell('ttMain', B.mainAoA, B.main > 0.97 && Math.abs(B.awa) > 130); drawTell('ttJib', B.jibAoA + 3, B.jib > 0.97 && Math.abs(B.awa) > 130);
   let h = '';
+  if (HB.on) { dockHud(); $('dkHint').textContent = dockHint(); $('hint').textContent = ''; $('hud').classList.toggle('quiet', performance.now() - lastInput > 9000); return; }
   const aa = Math.abs(B.awa);
   if (B.capsized) h = B.capT > 9 ? 'Crew on the righting line, pulling her up…' : 'Capsized! The crew is getting onto the hull';
   else if (B.aground) h = 'Aground — steer for deeper water';
@@ -270,6 +271,16 @@ function initAudio() {
     A.rainL = gain(0); chain(src(0.9), filt('bandpass', 420, 0.6), A.rainL, A.master);
     A.flap = gain(0); A.flapAmt = gain(0); chain(src(1.3), filt('bandpass', 1000, 0.7), A.flap, A.flapAmt, A.master);
     A.lfo = ctx.createOscillator(); A.lfo.type = 'square'; A.lfo.frequency.value = 6; A.lfoD = gain(0.5); A.lfo.connect(A.lfoD); A.lfoD.connect(A.flap.gain); A.flap.gain.value = 0.5; A.lfo.start();
+    // diesel: a low firing pulse (three cylinders: 1.5 pulses per revolution) through a muffler, plus mechanical clatter
+    A.eng = gain(0); A.engO = ctx.createOscillator(); A.engO.type = 'sawtooth'; A.engO.frequency.value = 21; A.engF = filt('lowpass', 220, 2.5);
+    A.engO2 = ctx.createOscillator(); A.engO2.type = 'square'; A.engO2.frequency.value = 42; A.engG2 = gain(0.25);
+    chain(A.engO, A.engF, A.eng, A.master); chain(A.engO2, A.engG2, A.engF); A.engO.start(); A.engO2.start();
+    A.engN = gain(0); A.engNF = filt('bandpass', 900, 1.2); chain(src(1.1), A.engNF, A.engN, A.master);
+    A.churn = gain(0); chain(src(0.8), filt('lowpass', 700, 0.6), A.churn, A.master);
+    sfx.clunk = () => { const t = ctx.currentTime, g = gain(0), s = src(0.7), f = filt('bandpass', 260, 2); chain(s, f, g, A.master); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.005); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18); s.stop(t + 0.25); };
+    sfx.squeak = v => { const t = ctx.currentTime, o = ctx.createOscillator(), g = gain(0), f = filt('bandpass', 700, 6); o.type = 'sawtooth'; const f0 = 380 + Math.random() * 300; o.frequency.setValueAtTime(f0, t); o.frequency.linearRampToValueAtTime(f0 * (0.8 + Math.random() * 0.5), t + 0.25);
+      chain(o, f, g, A.master); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.07 * v, t + 0.05); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3); o.start(t); o.stop(t + 0.35); };
+    sfx.chime = () => { const t0 = ctx.currentTime; [523, 659, 784].forEach((fq, i) => { const o = ctx.createOscillator(), g = gain(0), t = t0 + i * 0.12; o.type = 'sine'; o.frequency.value = fq; chain(o, g, A.master); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.08, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 1.2); o.start(t); o.stop(t + 1.3); }); };
     sfx.thump = () => { const t = ctx.currentTime, g = gain(0), s = src(0.5), f = filt('lowpass', 180, 1); chain(s, f, g, A.master); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.9, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + 0.5); s.stop(t + 0.6); };
     sfx.crack = (vol) => {
       const t0 = ctx.currentTime, n = 2 + Math.floor(Math.random() * 4);
@@ -312,6 +323,10 @@ function updateAudio(dtR) {
   st(A.foil.gain, fly * smooth(6, 16, sp) * 0.035, 0.6); st(A.foilO.frequency, 140 + sp * 11, 0.8); st(A.foilF.frequency, 280 + sp * 22, 0.8);
   st(A.foilH.gain, fly * smooth(5, 20, sp) * 0.05, 0.6); st(A.waterF.frequency, 380 + sp * 260, 0.4);
   st(A.sea.gain, 0.05 + Hs * 0.04);
+  { const on = HB.on && B.rpm > 50, rp = B.rpm, load = Math.min(1, Math.abs(B.thrust) / (BOAT.dock ? BOAT.dock.T0 : 1)); // engine (harbour mode)
+    st(A.eng.gain, on ? 0.16 + 0.12 * load : 0, 0.15); st(A.engO.frequency, Math.max(8, rp / 40), 0.1); st(A.engO2.frequency, Math.max(16, rp / 20), 0.1); st(A.engF.frequency, 160 + rp * 0.08 + load * 200, 0.2);
+    st(A.engN.gain, on ? 0.012 + 0.02 * load : 0, 0.2); st(A.engNF.frequency, 600 + rp * 0.3, 0.2);
+    st(A.churn.gain, HB.on ? Math.min(0.25, Math.abs(B.wash || 0) * 0.035) * (B.gear !== 0 ? 1 : 0) : 0, 0.3); }
   st(A.rain.gain, U.uRain.value * 0.16, 1.5); st(A.rainL.gain, U.uRain.value * 0.07, 1.5);
   const luff = Math.max(1 - smooth(-1, 6, B.mainAoA), (1 - smooth(0, 6, B.jibAoA + 3)) * 0.8) * Math.min(1, aws / 4);
   st(A.flapAmt.gain, luff * 0.5, 0.1); st(A.lfo.frequency, 4 + aws * 0.45, 0.5);
@@ -352,6 +367,7 @@ function loop(now) {
 function begin(cont) {
   const sv = cont ? loadSave() : null;
   resetBoat();
+  if (MAP.dock) dockBegin(); else if (HB.on) dockEnd();
   if (sv) {
     Object.assign(B, { x: sv.x, z: sv.z, heading: sv.heading, main: sv.main, jib: sv.jib, reef: sv.reef || 0, u: 1 }); hours = sv.hours; simT = sv.simT || 0; track.push(...(sv.track || []));
     O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
@@ -361,23 +377,25 @@ function begin(cont) {
   if (LOWQ && !life.touchInit) { life.touchInit = 1; opt.autoTrim = true; }
   $('intro').classList.add('gone'); opt.hud = true; $('hud').classList.remove('off'); $('bShow').hidden = true;
   if (!sfx.ctx) initAudio(); syncButtons(); updateSky(true);
-  setTimeout(() => toast(`The wind is ${Math.round(wind.base * kn)} knots from the ${compass(wind.from)}`), 1500);
+  setTimeout(() => toast(MAP.dock ? `${HB_PRESETS[HB.preset].name}, ${Math.round(wind.base * kn)} knots. Your berth is the free slot by the marinero` : `The wind is ${Math.round(wind.base * kn)} knots from the ${compass(wind.from)}`, 4000), 1500);
 }
 function openMaps() {
-  save(); running = false; started = false; $('bShow').hidden = true; $('tr').classList.remove('open');
+  save(); if (HB.on) dockEnd(); running = false; started = false; $('bShow').hidden = true; $('tr').classList.remove('open');
   if (!$('chart').hidden) toggleChart();
   $('intro').classList.remove('gone'); $('hud').classList.add('off'); syncIntro();
 }
 function syncIntro() {
   $('introP').textContent = MAP.intro;
   document.querySelectorAll('#maps button').forEach(b => b.classList.toggle('on', b.dataset.map === MAP_ID));
-  document.querySelectorAll('#boats button').forEach(b => b.classList.toggle('on', b.dataset.boat === BOAT_ID));
+  document.querySelectorAll('#boats button').forEach(b => { b.classList.toggle('on', b.dataset.boat === BOAT_ID); b.disabled = !!MAP.dock && !BOATS[b.dataset.boat].dock; });
+  $('keysSail').hidden = !!MAP.dock; $('keysDock').hidden = !MAP.dock; $('go').textContent = MAP.dock ? 'Start the engine' : 'Cast off';
   $('cont').hidden = !loadSave();
 }
 function selectMap(id) {
   if (id === MAP_ID) return;
   $('go').disabled = true; $('cont').hidden = true; $('status').textContent = 'Charting the waters…';
   setTimeout(() => {
+    if (MAPS[id] && MAPS[id].dock && !BOATS[BOAT_ID].dock) selectBoatModel('cruiser');
     build(id); resetBoat(); cam.dist = BT.cam.dist * 1.1; cam.pitch = 0.12; updateSky(true); syncIntro();
     $('go').disabled = false; $('status').textContent = 'Best with sound on.';
   }, 40);
@@ -411,6 +429,7 @@ function toggleFull() {
 $('bFull').onclick = toggleFull;
 document.addEventListener('fullscreenchange', syncFull); document.addEventListener('webkitfullscreenchange', syncFull);
 syncFull();
+hbUiInit();
 $('go').onclick = () => begin(false);
 $('cont').onclick = () => begin(true);
 function init() {
@@ -418,6 +437,7 @@ function init() {
   setTimeout(() => {
     let id = 'adriatic'; try { id = localStorage.getItem('openwater.map') || 'adriatic'; } catch (e) { }
     let bid = 'cruiser'; try { bid = localStorage.getItem('openwater.boat') || 'cruiser'; } catch (e) { }
+    if (MAPS[id] && MAPS[id].dock && !(BOATS[bid] && BOATS[bid].dock)) bid = 'cruiser';
     selectBoatModel(bid);
     build(id); resetBoat(); cam.pitch = 0.12; cam.dist = BT.cam.dist * 1.1;
     updateSky(true); syncIntro();
@@ -425,5 +445,5 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, wxs, cloudShadeAt, present: (dt = 1) => present(dt), scene, snapWeather, setSky: m => { weather.sky = m; snapWeather(); }, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, get Hs() { return Hs; }, set Hsw(v) { Hsw = v; }, get Hsw() { return Hsw; }, gustAt, leeAt, seaAmpAt, seaTarget, LEE, waveH, get O() { return O; }, WAVES, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera, foamBake, renderer }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer, U, RES, adaptRes, FIN, AO };
+window.__sail = { B, weather, wxs, cloudShadeAt, present: (dt = 1) => present(dt), scene, snapWeather, setSky: m => { weather.sky = m; snapWeather(); }, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, get Hs() { return Hs; }, set Hsw(v) { Hsw = v; }, get Hsw() { return Hsw; }, gustAt, leeAt, seaAmpAt, seaTarget, LEE, waveH, get O() { return O; }, WAVES, HB, hbStart, dockStep: () => dockStep, setView, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera, foamBake, renderer }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer, U, RES, adaptRes, FIN, AO };
 init();

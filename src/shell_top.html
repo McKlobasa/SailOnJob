@@ -39,9 +39,11 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 .rowlab{font-size:12px;color:#c5d3da;margin:0 auto 6px;max-width:880px;text-align:left;padding-left:4px}
 #intro{overflow:auto}
 
-#maps,#boats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 auto 18px;max-width:880px}
-#boats{grid-template-columns:repeat(5,minmax(0,1fr));max-width:1040px}
-@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}#boats button:last-child{grid-column:span 2}}
+#maps,#boats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 auto 18px;max-width:880px}
+#maps,#boats{max-width:1040px}
+#boats button:disabled{opacity:.35;cursor:not-allowed}
+.keys[hidden]{display:none}
+@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}#boats button:last-child,#maps button:last-child{grid-column:span 2}}
 #maps button,#boats button{border-radius:16px;text-align:left;padding:12px 14px;background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;gap:3px}
 #maps button b,#boats button b{font-weight:500;font-size:16px}#maps button span,#boats button span{font-size:13px;color:#c5d3da;line-height:1.3}
 #maps button.on,#boats button.on{border-color:rgba(255,179,107,.85);background:rgba(255,179,107,.18)}
@@ -54,14 +56,14 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 #cont{background:rgba(255,255,255,.1);border-color:var(--line)}
 #status{margin-top:14px;font-size:13px;color:var(--dim)}
 @media(max-height:860px){#intro h1{font-size:50px;margin-bottom:8px}#intro p{margin-bottom:12px;font-size:15.5px}.keys{font-size:12.5px;gap:2px 18px;padding:10px 16px;margin-bottom:14px}#maps,#boats{margin-bottom:10px}#maps button,#boats button{padding:9px 12px}}
-@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}#boats button:last-child{grid-column:auto}.keys{display:none}#intro h1{font-size:44px}}
+@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}#boats button:last-child,#maps button:last-child{grid-column:auto}.keys{display:none}#intro h1{font-size:44px}}
 </style>
 <div id="intro"><div class="card">
   <h1>Open water</h1>
   <p id="introP">Morning among quiet islands. The breeze is light, the next island is a long way off, and there is nowhere you have to be.</p>
   <div class="rowlab">Waters</div><div id="maps"></div>
   <div class="rowlab">Boat</div><div id="boats"></div>
-  <div class="keys">
+  <div class="keys" id="keysSail">
     <span><b>A / D</b> steer</span><span><b>W / S</b> main sheet in / out</span>
     <span><b>E / Q</b> jib sheet in / out</span><span><b>R</b> reef sails</span>
     <span><b>T</b> autohelm</span><span><b>Y</b> auto-trim</span>
@@ -69,6 +71,14 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
     <span><b>X</b> weather</span><span><b>Esc</b> close panels</span>
     <span><b>1–4</b> time speed</span><span><b>H</b> hide interface</span>
     <span><b>Drag</b> look around</span><span><b>Scroll</b> zoom</span>
+  </div>
+  <div class="keys" id="keysDock" hidden>
+    <span><b>W / S</b> throttle ahead / astern</span><span><b>N</b> neutral</span>
+    <span><b>A / D</b> wheel (tap, hold)</span><span><b>Shift</b> hard over</span>
+    <span><b>C</b> wheel to midships</span><span><b>Q / E</b> bow thruster</span>
+    <span><b>1 / 2</b> stern lines / lazy line</span><span><b>B</b> berth &amp; wind</span>
+    <span><b>V</b> helm · chase · above</span><span><b>O</b> look from above</span>
+    <span><b>Right-drag</b> turn the wheel</span><span><b>X</b> weather</span>
   </div>
   <button id="go" disabled>Cast off</button><button id="cont" hidden>Continue voyage</button>
   <div id="status">Charting the islands…</div>
@@ -99,15 +109,15 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 #hint{min-height:20px;font-size:13px;color:var(--acc);margin:2px 0 8px}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
 .btns button{font-size:13px;padding:6px 11px}
-#wx,#look{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
-#wx[hidden],#look[hidden]{display:none}
+#wx,#look,#hbP{left:16px;top:112px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 150px);overflow:auto;z-index:2}
+#wx[hidden],#look[hidden],#hbP[hidden],#hbR[hidden]{display:none}
 .seg3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.seg3.two{grid-template-columns:1fr 1fr;margin-top:14px}.seg3 button{border-radius:10px;padding-left:4px;padding-right:4px}
 .wxh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.wxh b{font-weight:500;font-size:17px}
 .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.seg2 button{border-radius:10px}
 .seg4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}.seg4 button{border-radius:10px;padding-left:2px;padding-right:2px}
 #wxChg{width:100%;margin-top:6px;font-size:13px}
-#wxNote,#lookNote,#optNote{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
-#wx label,#look label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
+#wxNote,#lookNote,#optNote,#hbP .note{font-size:12.5px;color:var(--dim);margin:8px 0 2px}
+#wx label,#look label,#hbP label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--dim);margin-top:10px}#wx label span,#look label span{color:var(--ink);text-align:right}
 #wx .scale,#look .scale{margin:-4px 0 0}
 #wxReset,#fovReset{width:100%;margin-top:12px;font-size:13px}
 #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);font:300 20px Outfit,sans-serif;text-shadow:0 1px 14px rgba(0,0,0,.7);opacity:0;transition:opacity .8s;text-align:center;white-space:nowrap}
@@ -146,11 +156,51 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
   #wx,#look{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
 }
 @media (max-height:520px){#where{display:none}#bl{top:52px}#br{bottom:6px}#tr.open #trMore{display:grid;grid-template-columns:1fr 1fr;width:360px}#tr.open .seg{grid-column:1/-1}}
+
+/* harbour mode */
+.dkOnly,#dk{display:none}
+body.dock .dkOnly{display:inline-flex}body.dock #dk{display:flex}
+body.dock #br,body.dock .steer,body.dock #bChart,body.dock #voy{display:none!important}
+#dk{position:absolute;right:16px;bottom:16px;align-items:flex-end;gap:10px;pointer-events:none}
+#dk>*{pointer-events:auto}#dk .panel{position:relative}
+#dkWheel{width:132px;height:132px;touch-action:none;cursor:grab;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:50%}
+#dkMid{width:300px}
+#dkInfo{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:2px 10px;font-size:12.5px;color:var(--dim);align-items:baseline}
+#dkInfo b{font:400 17px/1.2 Outfit,sans-serif;color:var(--ink);white-space:nowrap}
+#dkRudBar{position:relative;height:6px;margin:8px 4px 6px;border-radius:3px;background:linear-gradient(90deg,rgba(220,70,60,.55),rgba(255,255,255,.15) 45%,rgba(255,255,255,.15) 55%,rgba(70,190,110,.55))}
+#dkRudBar::after{content:'';position:absolute;left:50%;top:-3px;width:1px;height:12px;background:rgba(255,255,255,.6)}
+#dkRudB{position:absolute;top:-4px;width:6px;height:14px;margin-left:-3px;border-radius:3px;background:#ff8a4c}
+#dkHint{min-height:34px;font-size:13px;color:var(--acc);margin:2px 0 6px;line-height:1.3}
+#dk .btns button[hidden]{display:none}#dk .btns button.down{background:rgba(255,179,107,.35)}
+#dkLev{position:relative;width:58px;height:170px;border-radius:29px;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);touch-action:none;cursor:ns-resize}
+#dkLev::before{content:'';position:absolute;left:27px;top:14px;bottom:14px;width:4px;border-radius:2px;background:rgba(255,255,255,.25)}
+#dkLev::after{content:'';position:absolute;left:12px;right:12px;top:50%;height:2px;margin-top:-1px;background:rgba(255,255,255,.55)}
+#dkLev .lab{position:absolute;left:0;right:0;text-align:center;font-size:10px;color:var(--dim);pointer-events:none}
+#dkLev .a{top:3px}#dkLev .s{bottom:3px}#dkLev .n{top:50%;margin-top:-17px;font-size:9px}
+#dkLevK{position:absolute;left:9px;width:40px;height:22px;margin-top:-11px;border-radius:11px;background:#d9dfe3;box-shadow:0 2px 8px rgba(0,0,0,.4);pointer-events:none}
+#dkLev.ahead #dkLevK{background:#7fd69a}#dkLev.astern #dkLevK{background:#ffae7a}
+#hbR{left:50%;top:50%;transform:translate(-50%,-50%);width:min(380px,calc(100vw - 24px));text-align:center;z-index:3;background:rgba(12,24,34,.72)}
+#hbR .hrT{display:block;font:300 28px Outfit,sans-serif;margin-bottom:4px}#hrVerdict{color:var(--acc);margin:0 0 12px;font-size:15px}
+#hrStats{display:grid;grid-template-columns:1fr auto;gap:3px 14px;text-align:left;font-size:13.5px;color:var(--dim);margin-bottom:14px}#hrStats b{font-weight:400;color:var(--ink);text-align:right}
+#hbP .seg3,#hbP .seg4,#hbP .seg2{margin-top:6px}#hbOpts{margin-top:12px!important}#hbOpts button{font-size:12.5px}
+@media (max-width:760px),(max-height:520px){
+  #dk{left:6px;right:6px;bottom:6px;justify-content:space-between;align-items:flex-end;gap:6px}
+  #dkWheel{width:118px;height:118px}
+  #dkMid{flex:1 1 auto;max-width:420px;padding:7px 9px;border-radius:14px}
+  #dkInfo{grid-template-columns:auto 1fr;font-size:10.5px;gap:0 6px}#dkInfo b{font-size:13.5px}
+  #dkInfo>:nth-child(n+5):nth-child(-n+6){display:none}
+  #dkHint{font-size:11.5px;min-height:0;margin:0 0 4px}
+  #dk .btns button{min-height:34px;padding:4px 7px;font-size:12px}
+  #dkLev{width:60px;height:150px}
+  #hbP{top:56px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 70px)}
+}
+@media (max-width:520px){#dkInfo{display:none}#dkMid{padding:6px}}
+@media (max-height:520px){#dkWheel{width:104px;height:104px}#dkLev{height:120px}#dkInfo{grid-template-columns:auto 1fr auto 1fr}#dkRudBar{margin:4px 4px 3px}}
 </style>
 <div id="hud" class="off">
   <div class="panel" id="tl"><div id="clock">09:00</div><div id="where"></div></div>
   <div class="panel" id="tr"><button id="bMenu" class="mob">Menu</button><div id="trMore">
-    <button id="bMaps">Maps &amp; boats</button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bFull">Fullscreen<kbd>F</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
+    <button id="bMaps">Maps &amp; boats</button><button id="bHb" class="dkOnly">Harbour<kbd>B</kbd></button><button id="bWx">Weather<kbd>X</kbd></button><button id="bChart">Chart<kbd>M</kbd></button><button id="bView">Helm view<kbd>V</kbd></button><button id="bLook">Look<kbd>L</kbd></button><button id="bFull">Fullscreen<kbd>F</kbd></button><button id="bSound" class="on">Sound</button><button id="bHide">Hide<kbd>H</kbd></button>
     <div class="seg" id="voy">Time<button data-v="1">1×</button><button data-v="2">2×</button><button data-v="4">4×</button><button data-v="8">8×</button></div>
     <div class="seg" id="day">Day pace<button data-d="1">real</button><button data-d="10">10×</button><button data-d="30">30×</button></div>
   </div></div>
@@ -196,6 +246,27 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
     <div class="seg3 two" id="lookOpts"><button id="lifeB">Camera life</button><button id="adaptB">Auto resolution</button></div>
     <p id="optNote"></p>
   </div>
+  <div id="dk">
+    <canvas id="dkWheel" width="264" height="264" aria-label="Wheel: drag round it to steer, double-tap to centre"></canvas>
+    <div class="panel" id="dkMid">
+      <div id="dkInfo"><span>Gear</span><b id="dkGear">Neutral</b><span>Engine</span><b id="dkRpm">0</b><span>Rudder</span><b id="dkRud">0°</b><span>Stern to quay</span><b id="dkDist">–</b></div>
+      <div id="dkRudBar"><i id="dkRudB"></i></div>
+      <div id="dkHint"></div>
+      <div class="btns"><button id="dkBtL">◀ Bow<kbd>Q</kbd></button><button id="dkNeutral">Neutral<kbd>N</kbd></button><button id="dkBtR">Bow ▶<kbd>E</kbd></button><button id="dkLines">Stern lines<kbd>1</kbd></button><button id="dkLazy">Lazy line<kbd>2</kbd></button><button id="dkCast">Cast off</button></div>
+    </div>
+    <div id="dkLev" role="slider" aria-label="Throttle and gear: up ahead, down astern"><span class="lab a">Ahead</span><span class="lab n">N</span><span class="lab s">Astern</span><i id="dkLevK"></i></div>
+  </div>
+  <div class="panel" id="hbP" hidden>
+    <div class="wxh"><b>Harbour</b><button id="hbClose">Close<kbd>B</kbd></button></div>
+    <label>Berth</label><div class="seg3" id="hbDiff"><button data-d="roomy">Roomy</button><button data-d="normal">Normal</button><button data-d="tight">Tight</button></div>
+    <p class="note" id="hbGapNote"></p>
+    <label>Wind</label><div class="seg4" id="hbWind"><button data-w="calm">Calm</button><button data-w="onshore">Maestral</button><button data-w="cross">Bura</button><button data-w="offshore">Jugo</button></div>
+    <p class="note" id="hbNote"></p>
+    <div class="seg3" id="hbOpts"><button id="hbThr">Bow thruster</button><button id="hbAuto">Crew does lines</button><button id="hbAft">Look aft astern</button></div>
+    <div class="seg2"><button id="hbRestart">Start again</button><button id="hbNew">New neighbours</button></div>
+  </div>
+  <div class="panel" id="hbR" hidden><b class="hrT">Made fast</b><p id="hrVerdict"></p><div id="hrStats"></div>
+    <div class="seg3"><button id="hrAgain">Again</button><button id="hrNew">New berth</button><button id="hrStay">Stay moored</button></div></div>
   <div id="toast"></div>
   <div id="saga"><b></b><span></span></div>
 </div>
