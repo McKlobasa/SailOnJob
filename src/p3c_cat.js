@@ -192,5 +192,5 @@ BUILDERS.cat = () => {
     scr.m.material.color.setScalar(INST.night ? 0.55 : 0.85); scr.tex.needsUpdate = true;
   };
   const heelY = h => { const a = Math.min(Math.abs(h), 1.6); return SP * Math.sin(a) - 0.04 * Math.min(1, a / 0.05) * Math.cos(a); };
-  return { rig, rudders, inst, heelY, twin: SP, helmEye, cam: { dist: 17, h: 2.2 }, sternZ: ZS, halfLen: 2.4, halfBeam: SP, wakeW: 0.42, foam: 0.55, shadow: 8, mastH: 9.4 };
+  return { rig, rudders, moving: [helm.g, tBar, tExt, tGrip, ...trap.flatMap(T => [T.w, T.h, T.c])], inst, heelY, twin: SP, helmEye, cam: { dist: 17, h: 2.2 }, sternZ: ZS, halfLen: 2.4, halfBeam: SP, wakeW: 0.42, foam: 0.55, shadow: 8, mastH: 9.4 };
 };

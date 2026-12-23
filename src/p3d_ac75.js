@@ -260,5 +260,5 @@ BUILDERS.ac75 = () => {
     for (const [i, s] of [[0, -1], [1, 1]]) { if (b.arm[i] > 0.5) continue; const a = armAng(b.arm[i]); _s.push([s * F.pivX, 0.25, ZA, s * (F.pivX + Math.sin(a) * F.armL), 0.25 - Math.cos(a) * F.armL, ZA, 1]); }
     _s.push([0, 0.9, ZS + 0.18, 0, -3.05, ZS + 0.18, 0.6]); return _s;
   };
-  return { rig, rudders: [rudder], inst, helmEye, struts, wakeAt, aoHide: arms.map(a => a.g), cam: { dist: 58, h: 7 }, sternZ: ZS, halfLen: 9.2, halfBeam: 2.4, wakeW: 1.5, foam: 0.85, shadow: 32, mastH: 29 };
+  return { rig, rudders: [rudder], moving: [...arms.map(a => a.g), ...flaps.map(f => f.g), ...wheelsR, ...crank], inst, helmEye, struts, wakeAt, aoHide: arms.map(a => a.g), cam: { dist: 58, h: 7 }, sternZ: ZS, halfLen: 9.2, halfBeam: 2.4, wakeW: 1.5, foam: 0.85, shadow: 32, mastH: 29 };
 };

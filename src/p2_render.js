@@ -149,8 +149,27 @@ vec3 skyClouds(vec3 d, vec3 col, float sd, float y0, float y1){ // y0..y1: fade 
   return mix(col,lit,dens*0.93); }`;
 // how much cloud lies along a direction (rays and sun occlusion; cheap: 3 octaves)
 const CLOUDDENS_GLSL = `float cloudD(vec3 q){ q.y=max(q.y,0.02); return smoothstep(uCover,uCover+0.22,fbm3(q.xz/(q.y+0.07)*0.75+uCloudOff)); }`;
+// The sky cube is redrawn one face per frame, so a refresh never costs a whole frame's time. All six faces must show the
+// same moment, so they use a copy of the sky uniforms (skyU) taken when the refresh starts.
+const skyU = {};
+for (const k of ['uSun', 'uMoon', 'uMoonCol', 'uCloudSun', 'uCirSun', 'uZen', 'uNight', 'uMist', 'uCloudOff', 'uCloudOff2', 'uCover', 'uCloudK', 'uCloudB', 'uCirrus']) { const v = U[k].value; skyU[k] = { value: v.clone ? v.clone() : v }; }
+const skyJob = { face: 6 }; // next face to draw; 6 = nothing to do
+function skyRefresh(now) { // start a refresh (now: finish it at once)
+  for (const k in skyU) { const v = U[k].value; if (v.copy) skyU[k].value.copy(v); else skyU[k].value = v; }
+  skyJob.face = 0; do skyFace(); while (now && skyJob.face < 6);
+}
+function skyFace() {
+  const i = skyJob.face; if (i > 5) return;
+  if (cubeCam.coordinateSystem !== renderer.coordinateSystem) { cubeCam.coordinateSystem = renderer.coordinateSystem; cubeCam.updateCoordinateSystem(); }
+  if (!cubeCam.parent) cubeCam.updateMatrixWorld();
+  const prev = renderer.getRenderTarget(), t = skyRT.texture;
+  t.generateMipmaps = i === 5; // once, after the last face
+  renderer.setRenderTarget(skyRT, i); renderer.render(skyScene, cubeCam.children[i]); renderer.setRenderTarget(prev);
+  t.generateMipmaps = true; if (i === 5) t.needsPMREMUpdate = true;
+  skyJob.face++;
+}
 skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, uniforms: U,
+  side: THREE.BackSide, depthWrite: false, uniforms: skyU,
   vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
   fragmentShader: `uniform vec3 uSun,uMoon; uniform float uNight,uMist; varying vec3 vD; ${ATM_GLSL} ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL}
   void main(){ vec3 d0=normalize(vD); vec3 d=d0; d.y=max(d.y,0.0)*0.97+0.028; d=normalize(d);
@@ -162,9 +181,10 @@ skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.Sha
     c=mix(c,vec3(dot(c,vec3(0.3,0.45,0.25)))*1.12,uMist*0.6*smoothstep(0.5,1.0,uMist)); // clouds in the cube, so the sea reflects them (kept off the horizon, which the haze uses)
     gl_FragColor=vec4(c,1.0); }`,
 })));
+// drawn after everything opaque, at the far plane, so only the sky that shows is computed
 const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: U,
-  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  side: THREE.BackSide, depthWrite: false, uniforms: U,
+  vertexShader: `varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); gl_Position.z=gl_Position.w; }`,
   fragmentShader: `uniform samplerCube uSky; uniform vec3 uSun,uSunCol,uMoon; uniform float uNight,uTime,uSunE,uMist,uRays; uniform mat3 uStarRot; varying vec3 vD;
   ${CLOUD_GLSL} ${NOISE_GLSL} ${SKYCLOUD_GLSL} ${CLOUDDENS_GLSL}
   float h31(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
@@ -213,7 +233,7 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(60000, 48, 24), new THRE
     #include <colorspace_fragment>
   }`,
 }));
-skyDome.frustumCulled = false; skyDome.renderOrder = -10; scene.add(skyDome);
+skyDome.frustumCulled = false; skyDome.renderOrder = 1000; scene.add(skyDome);
 
 // ---------- material patch: earth curvature + sky-colored aerial perspective
 function patch(mat, extra) {
@@ -297,17 +317,52 @@ function oceanGeometry() {
   const S = LOWQ ? 256 : 384, J = LOWQ ? 190 : 230, s = LOWQ ? 0.0445 : 0.0367, c = LOWQ ? 8.4 : 9.6, pos = [], idx = [];
   pos.push(0, 0, 0);
   for (let j = 1; j <= J; j++) { const r = c * (Math.exp(s * j) - 1) + 0.1; for (let i = 0; i < S; i++) { const a = i / S * 6.2832; pos.push(Math.cos(a) * r, 0, Math.sin(a) * r); } }
-  for (let i = 0; i < S; i++) idx.push(0, 1 + (i + 1) % S, 1 + i);
-  for (let j = 1; j < J; j++) for (let i = 0; i < S; i++) {
+  // two parts on the same vertices: a disc round the camera, always drawn, and the rest in SEA_SECT sectors, listed twice
+  // in a row so that any run of sectors, also across the start, is one draw range (seaCull)
+  const J0 = Math.ceil(Math.log(SEA_R0 / c + 1) / s), quad = (i, j) => {
     const a = 1 + (j - 1) * S + i, b = 1 + (j - 1) * S + (i + 1) % S, cc = 1 + j * S + i, d = 1 + j * S + (i + 1) % S;
     idx.push(a, b, cc, b, d, cc);
+  };
+  for (let i = 0; i < S; i++) idx.push(0, 1 + (i + 1) % S, 1 + i);
+  for (let j = 1; j < J0; j++) for (let i = 0; i < S; i++) quad(i, j);
+  const P = new THREE.Float32BufferAttribute(pos, 3), near = new THREE.BufferGeometry(), far = new THREE.BufferGeometry();
+  near.setAttribute('position', P); near.setIndex(idx.slice()); idx.length = 0;
+  for (let k = 0; k < 2 * SEA_SECT; k++) for (let i = 0; i < S / SEA_SECT; i++) for (let j = J0; j < J; j++) quad(k % SEA_SECT * S / SEA_SECT + i, j);
+  far.setAttribute('position', P); far.setIndex(idx);
+  return { near, far, n: idx.length / (2 * SEA_SECT) };
+}
+const SEA_SECT = 32, SEA_R0 = 150;
+const _sc = new THREE.Vector3();
+function seaCull() { // draw only the sectors of the sea that the camera can see
+  const g = OCEAN_GEO; let shift = 0; for (let i = 0; i < NW; i++) shift += waveU.Q[i] * waveU.A[i]; // how far waves carry a vertex sideways
+  camera.updateMatrixWorld();
+  const e = camera.matrixWorld.elements, tp = Math.tan(camera.fov * D2R / 2), ta = tp * camera.aspect, pad = Math.asin(Math.min(1, (shift + 5) / SEA_R0)) + 0.02;
+  _sc.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
+  const vert = Math.abs(_sc.x) <= ta * Math.abs(_sc.z) && Math.abs(_sc.y) <= tp * Math.abs(_sc.z);
+  if (vert || shift > SEA_R0 * 0.6) { g.far.setDrawRange(0, g.n * SEA_SECT); return; } // straight up or down is in view: every direction is
+  const a0 = Math.atan2(-e[10], -e[8]); let lo = 0, hi = 0; // azimuths of the picture's corners, relative to its middle
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    _sc.set(sx * ta, sy * tp, -1).transformDirection(camera.matrixWorld);
+    let d = Math.atan2(_sc.z, _sc.x) - a0; d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); lo = Math.min(lo, d); hi = Math.max(hi, d);
   }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); return g;
+  const w = 2 * Math.PI / SEA_SECT, k0 = Math.floor((a0 + lo - pad) / w), n = Math.min(SEA_SECT, Math.floor((a0 + hi + pad) / w) - k0 + 1);
+  g.far.setDrawRange((k0 % SEA_SECT + SEA_SECT) % SEA_SECT * g.n, n * g.n);
+}
+// The scene's logarithmic depth is written per pixel, which normally stops the GPU from skipping sea pixels hidden behind
+// the boat or land before it has computed them. The sea promises (depth_greater) never to be nearer than the depth its
+// triangles carry, set a little nearer than the real one in the vertex shader, so hidden pixels are skipped again. Where
+// the browser lacks the extension nothing changes. three has no way to add an #extension line, hence the hook.
+const SEA_EARLY = !!renderer.extensions.get('EXT_conservative_depth');
+if (SEA_EARLY) {
+  const gl = renderer.getContext(), src = gl.shaderSource;
+  gl.shaderSource = function (sh, s) {
+    src.call(this, sh, s.includes('//SEA_EARLY') ? s.replace('#version 300 es', '#version 300 es\n#extension GL_EXT_conservative_depth : require').replace('//SEA_EARLY', 'layout(depth_greater) out highp float gl_FragDepth;') : s);
+  };
 }
 const WAVE_GLSL = `
 #define NW ${NW}
 uniform vec2 uWD[NW]; uniform float uWA[NW]; uniform float uWK[NW]; uniform float uWQ[NW]; uniform float uWP[NW];`;
-let oceanMat, ocean, OCEAN_GEO = null;
+let oceanMat, OCEAN_GEO = null;
 function buildOcean(rippleTex, atlasTex) {
   const ou = Object.assign({
     uWD: { value: waveU.D }, uWA: { value: waveU.A }, uWK: { value: waveU.K }, uWQ: { value: waveU.Q }, uWP: { value: waveU.P },
@@ -328,6 +383,7 @@ function buildOcean(rippleTex, atlasTex) {
     ${CLOUD_GLSL}
     #include <common>
     #include <logdepthbuf_pars_vertex>
+    ${SEA_EARLY ? 'uniform float logDepthBufFC;' : ''}
     void main(){
       vec2 p=position.xz+uCenter; float dist=length(position.xz);
       // wind over this bit of sea (gusts, lulls, island shadows) and the wave amplitude here (shallows, lee)
@@ -344,8 +400,10 @@ function buildOcean(rippleTex, atlasTex) {
       vW=w; vP=p; vCS=cloudShade(w);
       gl_Position=projectionMatrix*viewMatrix*vec4(w,1.0);
       #include <logdepthbuf_vertex>
+      ${SEA_EARLY ? `// a depth that is always a bit nearer than the real one (right at the camera: the nearest there is)
+      gl_Position.z=gl_Position.w<3.0?-0.9999*gl_Position.w:(log2(1.0+gl_Position.w)*logDepthBufFC-1.04)*gl_Position.w;` : ''}
     }`,
-    fragmentShader: `${WAVE_GLSL}
+    fragmentShader: `${SEA_EARLY ? '//SEA_EARLY\n' : ''}${WAVE_GLSL}
     uniform samplerCube uSky; uniform sampler2D uNorm, uAtlas; uniform vec4 uIsl[8]; uniform float uAtlN; uniform vec4 uWhirl; varying vec3 vG;
     uniform vec3 uSun,uSunCol,uMoon,uMoonCol,uAmb,uCam,uDeep,uShal,uSand,uSss; uniform vec4 uBerg[${BERG_SHOW}]; uniform vec2 uR1,uR2,uR3; uniform float uRip,uWind,uFogD,uSunE,uTime;
     uniform mat4 uHullInv; uniform vec4 uHullDim; uniform float uHB[17], uSH[17]; uniform float uHullOff;
@@ -366,6 +424,7 @@ function buildOcean(rippleTex, atlasTex) {
       float fp=length(fwidth(vP));
       vec3 n=vec3(0.0,1.0,0.0); float J=0.0;
       for(int i=0;i<NW;i++){ float L=6.2831/uWK[i]; float a=uWA[i]*(1.0-smoothstep(L*0.12,L*0.35,fp))*(i<${NWIND}?vG.y:vG.z);
+        if(a<=0.0) continue; // too short to see from here
         float f=uWK[i]*dot(uWD[i],vP)+uWP[i]; float c=cos(f), s=sin(f), ka=uWK[i]*a;
         n.x-=uWD[i].x*ka*c; n.z-=uWD[i].y*ka*c; n.y-=uWQ[i]*ka*s; J+=uWQ[i]*ka*s; }
       float g=vG.x;
@@ -399,7 +458,7 @@ function buildOcean(rippleTex, atlasTex) {
       float back=pow(max(dot(-V,uSun),0.0),3.0);
       body+=uSss*uSunCol*uSunE*0.05*cs*clamp(J*3.0+0.2,0.0,1.0)*(0.3+back);
       float sh=smoothstep(-16.0,-2.0,depth), mid=smoothstep(-32.0,-9.0,depth);
-      float ice=0.0; for(int i=0;i<${BERG_SHOW};i++){ float d=length(vP-uBerg[i].xy)/uBerg[i].z; ice=max(ice,(1.0-smoothstep(0.9,1.45,d))*uBerg[i].w); }
+      float ice=0.0; ${MAP.style === 'arctic' ? `for(int i=0;i<${BERG_SHOW};i++){ float d=length(vP-uBerg[i].xy)/uBerg[i].z; ice=max(ice,(1.0-smoothstep(0.9,1.45,d))*uBerg[i].w); }` : ''}
       body=mix(body,uShal*light,mid*0.35+sh*0.5); // deep blue, then a long turquoise fade over the shelf
       body=mix(body,uSand*light,smoothstep(-2.5,-0.3,depth)*0.6);
       float caus=pow(1.0-abs(t1.z-t2.z),9.0)+0.6*pow(1.0-abs(t3.z-t2.z),12.0); // caustics dancing on the sand
@@ -463,7 +522,8 @@ function buildOcean(rippleTex, atlasTex) {
       #include <colorspace_fragment>
     }`,
   });
-  ocean = new THREE.Mesh(OCEAN_GEO || (OCEAN_GEO = oceanGeometry()), oceanMat); ocean.frustumCulled = false; world.add(ocean);
+  OCEAN_GEO = OCEAN_GEO || oceanGeometry();
+  for (const g of [OCEAN_GEO.near, OCEAN_GEO.far]) { const m = new THREE.Mesh(g, oceanMat); m.frustumCulled = false; m.renderOrder = 500; world.add(m); } // after the boat and the land, which hide much of it
 }
 
 // ---------- island meshes, vegetation, villages, lighthouses (all inside `world` so a map can be swapped)
@@ -653,13 +713,14 @@ function treeKind(I, x, z, h, d, r) { // pines along the coast and in big stands
 const TREE_TINT = { broad: [0.75, 0.5], pine: [0.8, 0.35], cypress: [0.8, 0.3], olive: [0.85, 0.25] }, TREE_SIZE = { broad: [6, 11], pine: [9, 16], cypress: [9, 17], olive: [4, 7] }, TREE_WIDE = { broad: [0.9, 1.25], pine: [0.75, 1.1], cypress: [0.85, 1.15], olive: [1.1, 1.45] };
 const TREE_GEO = {};
 const treeGeoOf = (k, far) => TREE_GEO[k + far] || (TREE_GEO[k + far] = far === 'i' ? impGeo(k) : (far ? TREES_FAR : TREES)[k]());
-function palmGeos() {
-  const tr = new THREE.CylinderGeometry(0.17, 0.27, 1, 7, 8); tr.translate(0, 0.5, 0);
+const PALM = { near: null, far: null }; // [trunk, crown]; far: fewer facets, for palms a few pixels high
+function palmGeos(far) {
+  const tr = new THREE.CylinderGeometry(0.17, 0.27, 1, far ? 3 : 7, far ? 2 : 8); tr.translate(0, 0.5, 0);
   const P = tr.attributes.position; for (let k = 0; k < P.count; k++) { const y = P.getY(k); P.setX(k, P.getX(k) + 1.4 * y * y); }
   tr.computeVertexNormals();
   const pos = [], idx = [];
   for (let f = 0; f < 9; f++) {
-    const a = f / 9 * 6.283 + (f % 2) * 0.2, ca = Math.cos(a), sa = Math.sin(a), b0 = pos.length / 3, N = 7, L = 4.2 + (f % 3) * 0.5;
+    const a = f / 9 * 6.283 + (f % 2) * 0.2, ca = Math.cos(a), sa = Math.sin(a), b0 = pos.length / 3, N = far ? 3 : 7, L = 4.2 + (f % 3) * 0.5;
     for (let i = 0; i <= N; i++) {
       const t = i / N, w = 0.55 * Math.sin(Math.PI * Math.min(1, t * 1.15)) + 0.04, y = 0.9 * Math.sin(Math.PI * t * 0.8) - 2.2 * t * t;
       pos.push(ca * t * L - sa * w, y, sa * t * L + ca * w, ca * t * L + sa * w, y - 0.15 * w, sa * t * L - ca * w);
@@ -739,7 +800,8 @@ function buildIslands(rng) {
   let roofG;
   if (style === 'arctic') { roofG = new THREE.CylinderGeometry(0.74, 0.74, 1, 3); roofG.rotateY(Math.PI / 2); roofG.rotateZ(Math.PI / 2); roofG.translate(0, 0.37, 0); }
   else { roofG = new THREE.ConeGeometry(0.75, style === 'tropic' ? 0.8 : 0.45, 4); roofG.rotateY(Math.PI / 4); roofG.translate(0, style === 'tropic' ? 0.4 : 0.22, 0); }
-  const [palmTrunk, palmCrown] = palmGeos();
+  PALM.near = palmGeos(false); PALM.far = palmGeos(true); // made afresh: clearing the old map disposed them
+  const [palmTrunk, palmCrown] = PALM.near;
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), col = new THREE.Color();
   ISL.forEach((I, ii) => {
     const N = I.N, g = new THREE.PlaneGeometry(2 * I.E, 2 * I.E, N, N); g.rotateX(-Math.PI / 2);
@@ -756,9 +818,9 @@ function buildIslands(rng) {
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
     const ix = g.index.array, keep = [];
     for (let t = 0; t < ix.length; t += 3) if (Math.max(I.H[ix[t]], I.H[ix[t + 1]], I.H[ix[t + 2]]) > -9) keep.push(ix[t], ix[t + 1], ix[t + 2]);
-    I.tri = new Uint32Array(keep); g.setIndex(new THREE.BufferAttribute(I.tri.slice(), 1)); // p2b_detail.js cuts holes where its near tiles are
+    I.tri = new Uint32Array(keep); g.setIndex(new THREE.BufferAttribute(I.tri, 1));
     const grp = new THREE.Group(); I.group = grp; world.add(grp);
-    const mesh = new THREE.Mesh(g, terrainMat); mesh.frustumCulled = false; grp.add(mesh); I.base = g;
+    const mesh = new THREE.Mesh(g, terrainMat); grp.add(mesh); I.base = g; I.parts = [{ m: mesh, blocks: null }]; // landBlocks() splits it while the boat is near
     for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
       const h = sampleI(I, -I.E + (x + 0.5) / 128 * 2 * I.E, -I.E + (y + 0.5) / 128 * 2 * I.E);
       const o = (y * AN * 128 + ii * 128 + x) * 4; atlas[o] = Math.max(0, Math.min(255, (h + 30) / 40 * 255)); atlas[o + 3] = 255;
@@ -786,14 +848,14 @@ function buildIslands(rng) {
       for (const sp in L) {
         const list = L[sp]; if (!list.length) continue;
         const m = new THREE.InstancedMesh(treeGeoOf(sp, ''), treeMat, list.length);
-        (I.trees || (I.trees = [])).push({ m, sp, n: list.length, mat: treeMat }); // treeLod() swaps in the far geometry and thins far forests (instances are in random order)
+        I.parts.push({ m, sp, n: list.length, mat: treeMat, blocks: null }); // treeLod() swaps in the far geometry and thins far forests (instances are in random order)
         list.forEach(([x, h, z], k) => {
           const H = lerp(size[sp][0], size[sp][1], Math.pow(rng(), 0.8)), W = H * lerp(wide[sp][0], wide[sp][1], rng());
           q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W * (0.9 + rng() * 0.2)));
           const [t0, tr] = tint[sp], t = (t0 + rng() * tr) * (0.55 + 0.45 * aoAt(I, x, z)), w = (rng() - 0.5) * 0.25, tn = tintAt(I, x, z); m.setMatrixAt(k, m4); m.setColorAt(k, col.setRGB(t * (1 + w) * tn[0], t * tn[1], t * (1 - w * 0.6) * tn[2]));
           canopyAdd(I, x, z, W * W / 60);
         });
-        m.frustumCulled = false; grp.add(m);
+        grp.add(m);
       }
     } else if (style === 'tropic') {
       const palms = [], bush = [], area = I.kind === 'volcano' ? I.R * I.R / I.asp : I.R * I.R / I.asp * 0.6;
@@ -819,8 +881,8 @@ function buildIslands(rng) {
         const H = 8 + rng() * 9, W = H * (1 + rng() * 0.4); q.setFromAxisAngle(v.set(0, 1, 0), rng() * 6.28); m4.compose(v.set(x, h - 0.3, z), q, sc.set(W, H, W)); tb.setMatrixAt(k, m4);
         const t = (0.75 + rng() * 0.45) * (0.55 + 0.45 * aoAt(I, x, z)), w = rng(), tn = tintAt(I, x, z); tb.setColorAt(k, col.setRGB(t * lerp(0.6, 0.95, w) * tn[0], t * lerp(1.15, 1.35, w) * tn[1], t * 0.6 * tn[2])); canopyAdd(I, x, z, W * W / 60);
       });
-      I.trees = [{ m: tb, sp: 'broad', n: bush.length, mat: treeMat }];
-      [pt, pc, tb].forEach(m => { m.frustumCulled = false; grp.add(m); });
+      I.parts.push({ m: tb, sp: 'broad', n: bush.length, mat: treeMat, blocks: null }, { m: pt, palm: 0, blocks: null }, { m: pc, palm: 1, blocks: null });
+      [pt, pc, tb].forEach(m => grp.add(m));
     }
     canopyApply(I, cols);
     // village
@@ -841,7 +903,7 @@ function buildIslands(rng) {
           m4.compose(v.set(x, h + hh, z), q, style === 'arctic' ? sc.set(w * 1.08, w * 0.3, d * 0.85) : sc.set(w * 1.05, w * 0.6, d * 1.05)); rm.setMatrixAt(k, m4);
           if (rng() < 0.7) glowPts.push({ isl: I, x, y: h + hh + 1.6, z, c: [1, 0.72, 0.4], size: 3.4 + rng() * 2, mode: 0, per: 1, ph: rng() });
         });
-        [wm, rm].forEach(m => { m.frustumCulled = false; grp.add(m); });
+        [wm, rm].forEach(m => { grp.add(m); I.parts.push({ m, whole: true }); });
       }
     }
     // lighthouse on the outermost low point

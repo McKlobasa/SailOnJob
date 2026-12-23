@@ -92,7 +92,7 @@ function lifeMat(kind, o = {}) {
 }
 function lifeMesh(geo, mat, n) {
   geo.setAttribute('aF', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
-  const m = new THREE.InstancedMesh(geo, mat, n); m.frustumCulled = false; m.count = n;
+  const m = new THREE.InstancedMesh(geo, mat, n); m.frustumCulled = false; m.count = n; m.visible = false; // shown while there are animals to draw
   const z = new THREE.Matrix4().makeScale(0, 0, 0); for (let i = 0; i < n; i++) m.setMatrixAt(i, z);
   scene.add(m); return m;
 }
@@ -171,7 +171,7 @@ function resetLife() {
   const L = LIFE[MAP_ID];
   life.timers = { pod: L.dolphin.first, whale: L.whale.first, fish: L.fish ? 4 : 1e9, turtle: L.turtle ? L.turtle.first : 1e9, flock: 20, raft: 40 };
   if (L.seals) iceBits.forEach(p => { if (p.s > 3 && Math.random() < 0.2) { const n = 1 + (Math.random() < 0.3); for (let k = 0; k < n && life.seals.length < 86; k++) life.seals.push({ bit: p, ox: rr(-0.3, 0.3) * p.s, oz: rr(-0.3, 0.3) * p.s, a: Math.random() * 6.283, ph: Math.random() * 6 }); } });
-  for (const m of allLife) { for (let i = 0; i < m.count; i++) m.setMatrixAt(i, ZERO); m.instanceMatrix.needsUpdate = true; }
+  for (const m of allLife) { m.visible = false; for (let i = 0; i < m.count; i++) m.setMatrixAt(i, ZERO); m.instanceMatrix.needsUpdate = true; }
 }
 function newBird(sp, mode, x, y, z, extra) {
   const S = SPECIES[sp]; if (life.birds.filter(b => b.sp === sp).length >= BIRD_N) return null;
@@ -267,7 +267,7 @@ function updateBirds(dt, t) {
   // write instances
   const idx = {}; for (const k in birdMeshes) idx[k] = 0;
   for (const b of life.birds) { const m = birdMeshes[b.sp]; if (idx[b.sp] >= BIRD_N) continue; const pitch = b.mode === 'sit' ? 0 : Math.atan2(b.vy, Math.hypot(b.vx, b.vz) + 0.1) * 0.6; setInst(m, idx[b.sp]++, b.x, b.y, b.z, b.yaw, pitch, b.roll, SPECIES[b.sp].span, b.f0, b.f1, b.fold); }
-  for (const k in birdMeshes) { const m = birdMeshes[k]; for (let i = idx[k]; i < BIRD_N; i++) m.setMatrixAt(i, ZERO); m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aF.needsUpdate = true; }
+  for (const k in birdMeshes) { const m = birdMeshes[k]; m.visible = idx[k] > 0; for (let i = idx[k]; i < BIRD_N; i++) m.setMatrixAt(i, ZERO); m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aF.needsUpdate = true; }
   // calls from nearby birds
   life.callT -= dt;
   if (life.callT <= 0) { life.callT = rr(4, 12); const nb = life.birds.filter(b => SPECIES[b.sp].call && Math.hypot(b.x - B.x, b.z - B.z) < 120); if (nb.length && opt.sound && sfx.gull) sfx.gull(SPECIES[pick(nb).sp].call); }
@@ -319,7 +319,7 @@ function updatePods(dt, t) {
       } else { m.was = false; m.out = false; }
     }
   }
-  for (let i = di; i < 12; i++) dolphinMesh.setMatrixAt(i, ZERO);
+  dolphinMesh.visible = di > 0; for (let i = di; i < 12; i++) dolphinMesh.setMatrixAt(i, ZERO);
   dolphinMesh.instanceMatrix.needsUpdate = true; dolphinMesh.geometry.attributes.aF.needsUpdate = true;
 }
 // whales: a few breaths, then a fluke-up dive
@@ -351,7 +351,7 @@ function updateWhales(dt) {
       if (last && s > 0.55 && !w.fl) { w.fl = true; emit(w.x - Math.sin(w.yaw) * w.s * 0.45, wh, w.z + Math.cos(w.yaw) * w.s * 0.45, 30, 1.2, 3, 0.3, 1.6); }
     }
   }
-  for (let i = wi; i < 3; i++) whaleMesh.setMatrixAt(i, ZERO);
+  whaleMesh.visible = wi > 0; for (let i = wi; i < 3; i++) whaleMesh.setMatrixAt(i, ZERO);
   whaleMesh.instanceMatrix.needsUpdate = true; whaleMesh.geometry.attributes.aF.needsUpdate = true;
 }
 // fish: jumping fish, or flying fish flushed by the bow
@@ -391,6 +391,7 @@ function updateFish(dt) {
       if (fi < 24) setInst(fishMesh, fi++, f.x, y, f.z, f.yaw, pitch, 0, f.s, Math.sin(f.t * 25) * 0.25);
     }
   }
+  fishMesh.visible = fi > 0; flyMesh.visible = yi > 0;
   for (let i = fi; i < 24; i++) fishMesh.setMatrixAt(i, ZERO); for (let i = yi; i < 36; i++) flyMesh.setMatrixAt(i, ZERO);
   [fishMesh, flyMesh].forEach(m => { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aF.needsUpdate = true; });
 }
@@ -409,7 +410,7 @@ function updateTurtlesSeals(dt, t) {
     if (up > 0.5) lifeToast('turtle', 'A sea turtle surfaces to breathe nearby');
     setInst(turtleMesh, ti++, q.x, wh - 0.22 + up * 0.17, q.z, q.yaw, -0.12 + Math.sin(t * 0.8) * 0.04, Math.sin(t * 0.6 + i) * 0.05, q.s, Math.sin(q.t * 1.5) * 0.05);
   }
-  for (let i = ti; i < 3; i++) turtleMesh.setMatrixAt(i, ZERO);
+  turtleMesh.visible = ti > 0; for (let i = ti; i < 3; i++) turtleMesh.setMatrixAt(i, ZERO);
   turtleMesh.instanceMatrix.needsUpdate = true;
   if (life.seals.length) {
     let si = 0;
@@ -420,7 +421,7 @@ function updateTurtlesSeals(dt, t) {
       setInst(sealMesh, si++, p.x + sl.ox, h + 0.15, p.z + sl.oz, sl.a, 0, 0, 1, Math.sin(t * 0.7 + sl.ph) * 0.04);
       if (Math.hypot(p.x - B.x, p.z - B.z) < 300) lifeToast('seal', 'Seals are resting on the ice floes');
     }
-    for (let i = si; i < 90; i++) sealMesh.setMatrixAt(i, ZERO);
+    sealMesh.visible = si > 0; for (let i = si; i < 90; i++) sealMesh.setMatrixAt(i, ZERO);
     sealMesh.instanceMatrix.needsUpdate = true; sealMesh.geometry.attributes.aF.needsUpdate = true;
   }
 }

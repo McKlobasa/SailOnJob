@@ -75,7 +75,7 @@ function updateSky(force) {
   for (const g of glowMats) g.uniforms.uNight.value = 1 - smooth(-0.08, 0.1, s[1]);
   if (BT && BT.glow) { const n = 1 - smooth(-0.1, 0.06, s[1]); for (const m of BT.glow) m.emissive.setRGB(1.0 * n, 0.62 * n, 0.3 * n).multiplyScalar(m.userData.gk || 0.035); for (const m of BT.lamps || []) m.emissive.setRGB(1.0 * n, 0.8 * n, 0.55 * n).multiplyScalar(m.userData.lk || 1); for (const l of BT.lights || []) l.intensity = 1.8 * n * (l.userData.k || 1); }
   const t = performance.now();
-  if (force || t - sky.lastCube > (LOWQ ? 900 : 400)) { sky.lastCube = t; cubeCam.update(renderer, skyScene); }
+  if (force || t - sky.lastCube > (LOWQ ? 900 : 400)) { sky.lastCube = t; skyRefresh(force); } else skyFace();
 }
 const glowMats = [navMat];
 const _starM = new THREE.Matrix4(), _starAx = new THREE.Vector3();
@@ -142,10 +142,10 @@ function applyWeather() {
 // ---------- world build / teardown
 let ripTex = null, atlasTex = null;
 function clearWorld() {
-  world.traverse(o => { if (o.geometry && o.geometry !== OCEAN_GEO) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach(m => m.dispose()); });
+  world.traverse(o => { if (o.geometry && !(OCEAN_GEO && (o.geometry === OCEAN_GEO.near || o.geometry === OCEAN_GEO.far))) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach(m => m.dispose()); });
   world.clear(); glowPts.length = 0; glowMats.length = 1; iceSmall = null;
   if (ripTex) ripTex.dispose(); if (atlasTex) atlasTex.dispose();
-  for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; I.trees = null; }
+  for (const I of ISL) { I.H = null; I.group = null; I.base = null; I.dTiles = null; I.parts = null; I.split = false; I.wholeD = undefined; }
   DET.mat = null; DET.gen = null;
 }
 function build(id) {

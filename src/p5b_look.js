@@ -113,6 +113,7 @@ function lookTargets() {
 function pass(mat, target) { postQuad.material = mat; renderer.setRenderTarget(target); renderer.render(postScene, postCam); }
 const _dbs = new THREE.Vector2(), _sunP = new THREE.Vector3(), _camD = new THREE.Vector3();
 function present(dt) {
+  seaCull();
   U.uPxH.value = renderer.getDrawingBufferSize(_dbs).y;
   if (look.mode === 'natural') { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
   lookTargets(); look.t += dt || 0.016;

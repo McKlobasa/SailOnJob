@@ -773,7 +773,47 @@ function setBoatModel(id) {
   boat.remove(yacht); yacht = new THREE.Group(); boat.add(yacht);
   BT = BUILDERS[id](); BT.id = id; BOAT = BOATS[id]; BT.hull = lastHull;
   BT.rudders = BT.rudders || []; BT.wheels = BT.wheels || [];
-  finishBoat();
+  finishBoat(); mergeBoat();
+}
+// A boat is built from hundreds of small meshes, each a draw call (and another for its shadow). Parts that never move
+// against each other are joined here, one mesh per material. Whatever is animated must be listed: it stays an object of its
+// own, and only the pieces inside it are joined. New moving parts go into the builder's `moving` list.
+function mergeBoat() {
+  const R = BT.rig || {}, own = new Set([yacht]), add = o => { if (Array.isArray(o)) o.forEach(add); else if (o) own.add(o); };
+  add([R.mainPivot, R.jibPivot, R.mast, R.windex, R.travCar, R.mainSheet, R.jibSheet, R.runners, R.mainSail, R.mainSail2, R.jibSail, (R.tells || []).map(t => t.m)]);
+  add([BT.rudders, BT.wheels, BT.compass, BT.spin, BT.levers, BT.moving, BT.flag && [BT.flag.piv, BT.flag.m]]);
+  for (const w of BT.wheels) { const rim = w.children.find(c => c.geometry && c.geometry.type === 'TorusGeometry'); if (rim) w.userData.rimR = rim.geometry.parameters.radius; }
+  yacht.updateMatrixWorld(true);
+  const sets = new Map(), inv = new THREE.Matrix4();
+  yacht.traverse(o => {
+    const m = o.material, g = o.geometry;
+    if (own.has(o) || !o.isMesh || Array.isArray(m) || !m.isMeshStandardMaterial || !o.visible || !o.frustumCulled || o.renderOrder || o.children.length) return;
+    if (m.transparent || m === M.stay || m.userData.hull || g.drawRange.count !== Infinity) return; // drawn in order; thickened by the shader per wire; needs its own attributes
+    for (const k in g.attributes) if (!['position', 'normal', 'uv'].includes(k)) return;
+    let p = o.parent; while (!own.has(p)) p = p.parent;
+    const key = [p.uuid, m.uuid, o.castShadow, o.receiveShadow].join();
+    if (!sets.has(key)) sets.set(key, { p, m, list: [] }); sets.get(key).list.push(o);
+  });
+  const v = new THREE.Vector3(), rel = new THREE.Matrix4(), nm = new THREE.Matrix3();
+  for (const { p, m, list } of sets.values()) {
+    if (list.length < 2) continue;
+    let nv = 0, ni = 0; for (const { geometry: g } of list) { nv += g.attributes.position.count; ni += (g.index || g.attributes.position).count; }
+    const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+    let a = 0, b = 0; inv.copy(p.matrixWorld).invert();
+    for (const o of list) {
+      const g = o.geometry, P = g.attributes.position, N = g.attributes.normal, T = g.attributes.uv, n = (g.index || P).count;
+      rel.multiplyMatrices(inv, o.matrixWorld); nm.getNormalMatrix(rel); const flip = rel.determinant() < 0; // mirrored parts: keep the outside out
+      for (let k = 0; k < P.count; k++) {
+        v.fromBufferAttribute(P, k).applyMatrix4(rel).toArray(pos, (a + k) * 3);
+        if (N) v.fromBufferAttribute(N, k).applyMatrix3(nm).normalize().toArray(nor, (a + k) * 3);
+        if (T) { uv[(a + k) * 2] = T.getX(k); uv[(a + k) * 2 + 1] = T.getY(k); }
+      }
+      for (let k = 0; k < n; k++) { const q = flip ? k + [0, 1, -1][k % 3] : k; idx[b + k] = a + (g.index ? g.index.getX(q) : q); }
+      a += P.count; b += n; o.parent.remove(o); if (g !== CYL) g.dispose();
+    }
+    const G = new THREE.BufferGeometry(); G.setAttribute('position', new THREE.BufferAttribute(pos, 3)); G.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); G.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); G.setIndex(new THREE.BufferAttribute(idx, 1));
+    const o = new THREE.Mesh(G, m); o.castShadow = list[0].castShadow; o.receiveShadow = list[0].receiveShadow; p.add(o);
+  }
 }
 
 // ---------- boat finish: baked ambient occlusion, sail translucency, rope lay (all shading, no geometry)

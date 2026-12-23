@@ -114,7 +114,7 @@ function detailReset() {
       const h = I.H[iy * n1 + ix], tx = Math.min(TN - 1, ix / I.dC | 0), ty = Math.min(TN - 1, iy / I.dC | 0);
       for (const [a, b] of [[tx, ty], [tx - (ix % I.dC === 0 && tx > 0), ty], [tx, ty - (iy % I.dC === 0 && ty > 0)]]) mx[b * TN + a] = Math.max(mx[b * TN + a], h);
     }
-    I.dTiles = new Map(); I.dReady = new Uint8Array(TN * TN); I.dDirty = 0; I.dTri = null;
+    I.dTiles = new Map(); I.dReady = new Uint8Array(TN * TN); I.dDirty = 0;
   }
 }
 function coarseAt(I, ix, iy) { // coarse grid value, continuing past the grid edge for the mainland coast strips
@@ -288,24 +288,89 @@ function tileDist(I, tx, ty, lx, lz) { // camera (island-local) to the nearest p
   const w = I.dC * I.st, x0 = -I.E + tx * w, z0 = -I.E + ty * w;
   return Math.hypot(Math.max(0, x0 - lx, lx - x0 - w), Math.max(0, z0 - lz, lz - z0 - w));
 }
-function cutBase(I) { // coarse triangles that are not under a finished detail tile
-  const tri = I.tri, out = I.base.index.array, R = I.dReady;
-  if (!I.dTri) { // tile of each coarse triangle, once
-    const n1 = I.N + 1, C = I.dC, TN = I.dTN, tt = I.dTri = new Uint16Array(tri.length / 3);
-    for (let t = 0; t < tri.length; t += 3) {
-      const a = tri[t], b = tri[t + 1], c = tri[t + 2], ix = Math.min(a % n1, b % n1, c % n1), iy = Math.min(a, b, c) / n1 | 0;
-      tt[t / 3] = Math.min(TN - 1, iy / C | 0) * TN + Math.min(TN - 1, ix / C | 0);
+// ---------- drawing only the land in view
+// Every island part (ground, each tree species, houses) is one mesh with bounds, so the ones out of view are skipped. The
+// islands near the boat are too big for that to help much, so within BLK.near their ground and trees are drawn as a grid of
+// blocks instead, each with bounds of its own (the same triangles and trees, just grouped). Far islands stay whole, which
+// keeps the number of draw calls low. Bounds are padded for what the vertex shaders do: earth curvature and wind sway.
+const BLK = { n: 5, near: 6000, far: 7000 };
+const _bs = new THREE.Sphere();
+function padSphere(s, d) { s.radius += 40 + (d + 2 * s.radius) ** 2 * 7.848e-8; } // d: how far away it can be while these bounds are in use
+function blockGround(I, P) { // index lists per block; the vertices are shared
+  const tri = I.tri, n1 = I.N + 1, B = BLK.n, C = I.dC, TN = I.dTN, pos = I.base.attributes.position.array, L = Array.from({ length: B * B }, () => ({ tri: [], tile: [] }));
+  for (let t = 0; t < tri.length; t += 3) {
+    const a = tri[t], b = tri[t + 1], c = tri[t + 2], ix = Math.min(a % n1, b % n1, c % n1), iy = Math.min(a, b, c) / n1 | 0;
+    const tx = Math.min(TN - 1, ix / C | 0), ty = Math.min(TN - 1, iy / C | 0), q = L[(ty * B / TN | 0) * B + (tx * B / TN | 0)]; // whole detail tiles, so cutBase touches few blocks
+    q.tri.push(a, b, c); q.tile.push(ty * TN + tx);
+  }
+  return L.filter(q => q.tile.length).map(q => {
+    const g = new THREE.BufferGeometry(), box = new THREE.Box3(), v = new THREE.Vector3();
+    for (const k in I.base.attributes) g.setAttribute(k, I.base.attributes[k]);
+    for (const k of q.tri) box.expandByPoint(v.fromArray(pos, k * 3));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(q.tri), 1)); g.boundingSphere = box.getBoundingSphere(new THREE.Sphere()); padSphere(g.boundingSphere, BLK.far + 2 * I.E);
+    const m = new THREE.Mesh(g, P.m.material); m.userData = { tri: new Uint32Array(q.tri), tile: new Uint16Array(q.tile), tiles: new Set(q.tile) };
+    I.group.add(m); return m;
+  });
+}
+function blockTrees(I, P) { // the instances of one species, sorted into blocks
+  const B = BLK.n, M = P.m.instanceMatrix.array, K = P.m.instanceColor && P.m.instanceColor.array, L = Array.from({ length: B * B }, () => []), at = v => Math.max(0, Math.min(B - 1, (v + I.E) / (2 * I.E) * B | 0));
+  for (let k = 0; k < P.m0; k++) L[at(M[k * 16 + 14]) * B + at(M[k * 16 + 12])].push(k);
+  return L.filter(l => l.length).map(l => {
+    const m = new THREE.InstancedMesh(P.m.geometry, P.m.material, l.length), box = new THREE.Box3(), v = new THREE.Vector3();
+    if (K) m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(l.length * 3), 3);
+    l.forEach((k, i) => {
+      m.instanceMatrix.array.set(M.subarray(k * 16, k * 16 + 16), i * 16); if (K) m.instanceColor.array.set(K.subarray(k * 3, k * 3 + 3), i * 3);
+      box.expandByPoint(v.fromArray(M, k * 16 + 12));
+    });
+    m.boundingSphere = box.getBoundingSphere(new THREE.Sphere()); padSphere(m.boundingSphere, BLK.far + 2 * I.E); m.userData.box = box; I.group.add(m); return m;
+  });
+}
+const boxDist = (b, x, z) => Math.hypot(Math.max(0, b.min.x - x, x - b.max.x), Math.max(0, b.min.z - z, z - b.max.z));
+function landBlocks(I) { // near islands in blocks, far ones whole
+  const d = I.camD, split = I.split ? d < BLK.far : d < BLK.near;
+  if (I.wholeD === undefined || Math.abs(d - I.wholeD) > 2000) { // bounds of the whole parts, renewed as the distance (and so the curvature drop) changes
+    I.wholeD = d;
+    for (const P of I.parts) {
+      if (!P.bs) { if (P.m.isInstancedMesh) { P.m0 = P.m.count; P.m.computeBoundingSphere(); P.bs = P.m.boundingSphere.clone(); } else { P.m.geometry.computeBoundingSphere(); P.bs = P.m.geometry.boundingSphere.clone(); } }
+      padSphere(_bs.copy(P.bs), d + 2500 + 3 * I.E); (P.m.isInstancedMesh ? P.m : P.m.geometry).boundingSphere.copy(_bs);
     }
   }
-  const tt = I.dTri;
-  let n = 0;
-  for (let t = 0, k = 0; k < tt.length; t += 3, k++) if (!R[tt[k]]) { out[n] = tri[t]; out[n + 1] = tri[t + 1]; out[n + 2] = tri[t + 2]; n += 3; }
-  I.base.setDrawRange(0, n); I.base.index.needsUpdate = true; I.dDirty = 0;
+  if (split === !!I.split) return;
+  I.split = split; I.dDirty = 1;
+  for (const P of I.parts) {
+    if (P.whole) continue;
+    if (split) P.blocks = P.m.isInstancedMesh ? blockTrees(I, P) : blockGround(I, P);
+    else {
+      for (const m of P.blocks) { I.group.remove(m); if (m.isInstancedMesh) m.dispose(); else { for (const k in I.base.attributes) m.geometry.deleteAttribute(k); m.geometry.dispose(); } } // the vertices belong to I.base
+      P.blocks = null;
+    }
+    P.m.visible = !split;
+  }
+}
+function cutBase(I) { // drop the coarse triangles under finished detail tiles
+  I.dDirty = 0; const P = I.parts[0]; if (!P.blocks) return;
+  for (const m of P.blocks) {
+    const { tri, tile, tiles } = m.userData; let key = ''; for (const k of tiles) if (I.dReady[k]) key += k + ',';
+    if (key === (m.userData.key || '')) continue; // same tiles as before
+    m.userData.key = key; const out = m.geometry.index.array; let n = 0;
+    for (let t = 0, k = 0; k < tile.length; t += 3, k++) if (!I.dReady[tile[k]]) { out[n] = tri[t]; out[n + 1] = tri[t + 1]; out[n + 2] = tri[t + 2]; n += 3; }
+    m.geometry.setDrawRange(0, n); m.geometry.index.needsUpdate = true; m.visible = n > 0;
+  }
 }
 function treeLod(cx, cz) { // per island: full trees near, one-lobe trees from 1.4 km, camera-facing cards (impostors) from 3.5 km, a few fewer beyond 14 km
-  for (const I of ISL) if (I.trees) {
-    const d = Math.hypot(Math.max(0, Math.abs(cx - I.x) - I.E), Math.max(0, Math.abs(cz - I.z) - I.E)), far = d > 3500 ? 'i' : d > 1400 ? 'f' : '', keep = d > 14000 ? 0.6 : 1;
-    for (const t of I.trees) { t.m.geometry = treeGeoOf(t.sp, far); t.m.material = far === 'i' ? IMP_MAT : t.mat; t.m.count = Math.ceil(t.n * keep); }
+  for (const I of ISL) if (I.parts) {
+    const d = I.camD = Math.hypot(Math.max(0, Math.abs(cx - I.x) - I.E), Math.max(0, Math.abs(cz - I.z) - I.E)), far = d > 3500 ? 'i' : d > 1400 ? 'f' : '', keep = d > 14000 ? 0.6 : 1;
+    landBlocks(I);
+    for (const P of I.parts) {
+      if (P.sp) {
+        const g = treeGeoOf(P.sp, far), mt = far === 'i' ? IMP_MAT : P.mat;
+        P.m.geometry = g; P.m.material = mt; P.m.count = Math.ceil(P.n * keep);
+        if (P.blocks) for (const m of P.blocks) { m.geometry = g; m.material = mt; }
+      } else if (P.palm !== undefined) { // simpler palms from 1.4 km, block by block
+        P.m.geometry = PALM[d > 1400 ? 'far' : 'near'][P.palm];
+        if (P.blocks) for (const m of P.blocks) m.geometry = PALM[boxDist(m.userData.box, cx - I.x, cz - I.z) > 1400 ? 'far' : 'near'][P.palm];
+      }
+    }
   }
 }
 function updateDetail(force) {

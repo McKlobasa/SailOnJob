@@ -270,7 +270,7 @@ function dockDress(on) {
   if (!R.noBoom) { const c = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * S, 0.2 * S, len, 12), cover); c.rotation.x = Math.PI / 2; c.position.set(0, R.boomY + 0.2 * S, lz + len / 2); c.castShadow = true; G.mainPivot.add(c); bits.push(c); }
   { const a = V(...R.tack), b = V(0, R.hounds, R.mastZ - 0.07 * S), d = b.clone().sub(a), L = d.length();
     const f = new THREE.Mesh(new THREE.CylinderGeometry(0.035 * S, 0.075 * S, L * 0.94, 10), cover); f.position.copy(a).addScaledVector(d, 0.5); f.quaternion.setFromUnitVectors(UPV, d.normalize()); f.castShadow = true; yacht.add(f); bits.push(f); }
-  for (const w of BT.wheels || []) { const tor = w.children.find(c => c.geometry && c.geometry.type === 'TorusGeometry'); if (!tor) continue; const r = tor.geometry.parameters.radius; const k = new THREE.Mesh(new THREE.TorusGeometry(r * 0.985, r * 0.062, 6, 10, 0.32), std({ color: 0xd8582a, roughness: 0.6 })); k.rotation.z = Math.PI / 2 - 0.16; w.add(k); bits.push(k); }
+  for (const w of BT.wheels || []) { const r = w.userData.rimR; if (!r) continue; const k = new THREE.Mesh(new THREE.TorusGeometry(r * 0.985, r * 0.062, 6, 10, 0.32), std({ color: 0xd8582a, roughness: 0.6 })); k.rotation.z = Math.PI / 2 - 0.16; w.add(k); bits.push(k); }
   BT.dockBits = bits;
 }
 
