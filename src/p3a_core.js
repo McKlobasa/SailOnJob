@@ -691,6 +691,7 @@ function buildRig(R) {
 }
 const _q = new THREE.Quaternion(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 function updateSails(b, t) {
+  if (BT.sails) { BT.sails(b, t); return; } // the windsurfer poses its own rig and rider
   const G = BT.rig, R = G.R, S = G.S;
   const reefM = [1, 0.8, 0.64][b.reef], reefJ = [1, 0.84, 0.69][b.reef];
   G.mainPivot.rotation.y = b.boom * D2R; G.mainPivot.updateMatrix();

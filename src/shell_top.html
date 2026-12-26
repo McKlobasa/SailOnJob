@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open water</title>
-<meta name="claude:search" content="A slow, relaxing 3D sailing simulator in the browser. Choose a 31 ft cruiser, a 40 m classic J-class racing sloop or an aluminium expedition yacht, then sail between distant islands in Mediterranean, Arctic iceberg or tropical atoll waters, steering and trimming sails as realistic wind, waves and sky play out. Includes weather controls, a chart with teleport, wildlife such as dolphins, whales and seabirds, and procedural sea sounds.">
+<meta name="claude:search" content="A slow, relaxing 3D sailing simulator in the browser. Choose a windsurfer, a 31 ft cruiser, a 40 m classic J-class racing sloop or an aluminium expedition yacht, then sail between distant islands in Mediterranean, Arctic iceberg or tropical atoll waters, steering and trimming sails as realistic wind, waves and sky play out. Includes weather controls, a chart with teleport, wildlife such as dolphins, whales and seabirds, and procedural sea sounds.">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#0b1622">
 <meta name="mobile-web-app-capable" content="yes">
@@ -43,7 +43,8 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 #maps,#boats{max-width:1040px}
 #boats button:disabled{opacity:.35;cursor:not-allowed}
 .keys[hidden]{display:none}
-@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}#boats button:last-child,#maps button:last-child{grid-column:span 2}}
+@media(max-width:940px){#maps,#boats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:640px}.rowlab{max-width:640px}#maps button:last-child{grid-column:span 2}}
+@media(min-width:941px){.card{max-width:1080px}#boats{grid-template-columns:repeat(6,minmax(0,1fr));max-width:1200px}#boats button span{font-size:12.5px}}
 #maps button,#boats button{border-radius:16px;text-align:left;padding:12px 14px;background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;gap:3px}
 #maps button b,#boats button b{font-weight:500;font-size:16px}#maps button span,#boats button span{font-size:13px;color:#c5d3da;line-height:1.3}
 #maps button.on,#boats button.on{border-color:rgba(255,179,107,.85);background:rgba(255,179,107,.18)}
@@ -56,7 +57,7 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
 #cont{background:rgba(255,255,255,.1);border-color:var(--line)}
 #status{margin-top:14px;font-size:13px;color:var(--dim)}
 @media(max-height:860px){#intro h1{font-size:50px;margin-bottom:8px}#intro p{margin-bottom:12px;font-size:15.5px}.keys{font-size:12.5px;gap:2px 18px;padding:10px 16px;margin-bottom:14px}#maps,#boats{margin-bottom:10px}#maps button,#boats button{padding:9px 12px}}
-@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}#boats button:last-child,#maps button:last-child{grid-column:auto}.keys{display:none}#intro h1{font-size:44px}}
+@media(max-width:640px){#maps,#boats{grid-template-columns:1fr}#maps button:last-child{grid-column:auto}.keys{display:none}#intro h1{font-size:44px}}
 </style>
 <div id="intro"><div class="card">
   <h1>Open water</h1>
@@ -70,6 +71,14 @@ kbd{font:500 11px Outfit,sans-serif;opacity:.65;margin-left:4px;padding:1px 5px;
     <span><b>M</b> chart &amp; teleport</span><span><b>V</b> helm view</span>
     <span><b>X</b> weather</span><span><b>Esc</b> close panels</span>
     <span><b>1–4</b> time speed</span><span><b>H</b> hide interface</span>
+    <span><b>Drag</b> look around</span><span><b>Scroll</b> zoom</span>
+  </div>
+  <div class="keys" id="keysSurf" hidden>
+    <span><b>A / D</b> turn the board</span><span><b>W / S</b> sail power more / less</span>
+    <span><b>Space</b> tack or gybe</span><span><b>Y</b> easy mode (power)</span>
+    <span><b>R</b> sail size</span><span><b>T</b> hold course</span>
+    <span><b>M</b> chart &amp; teleport</span><span><b>V</b> surfer's view</span>
+    <span><b>X</b> weather</span><span><b>1–4</b> time speed</span>
     <span><b>Drag</b> look around</span><span><b>Scroll</b> zoom</span>
   </div>
   <div class="keys" id="keysDock" hidden>
@@ -157,6 +166,25 @@ input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 }
 @media (max-height:520px){#where{display:none}#bl{top:52px}#br{bottom:6px}#tr.open #trMore{display:grid;grid-template-columns:1fr 1fr;width:360px}#tr.open .seg{grid-column:1/-1}}
 
+/* windsurfer: thumb pads on phones, a tack/gybe button in the panel on computers */
+#sfPad,#sfPow,#sfFlip,#bFlip{display:none}
+body.surf #bFlip{display:inline-flex;align-items:center}body.surf #rowJib,body.surf .rowR,body.surf #bSheets{display:none}body.surf #sMain{direction:rtl}
+#bFlip i,#sfFlip i{font-style:normal}#bFlip.near,#sfFlip.near{border-color:rgba(255,179,107,.8);background:rgba(255,179,107,.22)}#bFlip.now,#sfFlip.now{border-color:#7fe0a0;background:rgba(80,200,130,.45);box-shadow:0 0 18px rgba(90,220,140,.5)}#bFlip.busy,#sfFlip.busy{opacity:.45}
+@media (max-width:760px),(max-height:520px){
+  body.surf .steer,body.surf #bFlip{display:none}
+  body.surf #sfPad,body.surf #sfPow,body.surf #sfFlip{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line)}
+  body.surf #sfPad{display:flex;align-items:center;justify-content:space-between;left:10px;bottom:98px;width:164px;height:76px;border-radius:38px;padding:0 12px}
+  #sfPad svg{width:22px;height:22px;fill:none;stroke:rgba(255,255,255,.7);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+  #sfN{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;background:rgba(255,255,255,.28);border:1px solid rgba(255,255,255,.5);pointer-events:none}
+  body.surf #sfPow{display:block;right:10px;bottom:98px;width:62px;height:168px;border-radius:31px}
+  #sfPow::before{content:'';position:absolute;left:29px;top:26px;bottom:26px;width:3px;border-radius:2px;background:rgba(255,255,255,.25)}
+  #sfPow span{position:absolute;left:0;right:0;text-align:center;font-size:10px;color:var(--dim);pointer-events:none}#sfPow .a{top:5px}#sfPow .s{bottom:5px}
+  #sfK{position:absolute;left:9px;width:42px;height:26px;margin-top:-13px;border-radius:13px;background:#d9dfe3;box-shadow:0 2px 8px rgba(0,0,0,.4);pointer-events:none}#sfPow.hot #sfK{background:#ff8a5c}
+  body.surf #sfFlip{display:grid;place-items:center;right:82px;bottom:98px;width:76px;height:76px;border-radius:50%;padding:0;font-size:15px}
+  body.surf #br{width:calc(100vw - 16px);max-width:440px}
+}
+@media (max-height:520px){body.surf #sfPad,body.surf #sfPow,body.surf #sfFlip{bottom:12px}body.surf #sfPow{height:150px}body.surf #br{width:min(330px,calc(100vw - 400px))}}
+
 /* harbour mode */
 .dkOnly,#dk{display:none}
 body.dock .dkOnly{display:inline-flex}body.dock #dk{display:flex}
@@ -205,18 +233,21 @@ body.dock #br,body.dock .steer,body.dock #bChart,body.dock #voy{display:none!imp
     <div class="seg" id="day">Day pace<button data-d="1">real</button><button data-d="10">10×</button><button data-d="30">30×</button></div>
   </div></div>
   <div class="panel" id="bl"><canvas id="dial" width="300" height="300"></canvas>
-    <div id="nums"><span>Speed</span><b id="nSpd">0.0</b><span>Heading</span><b id="nHdg">0°</b><span>Wind</span><b id="nTws">0</b><span>Heel</span><b id="nHeel">0°</b></div>
+    <div id="nums"><span>Speed</span><b id="nSpd">0.0</b><span>Heading</span><b id="nHdg">0°</b><span>Wind</span><b id="nTws">0</b><span id="lHeel">Heel</span><b id="nHeel">0°</b></div>
   </div>
   <div class="panel" id="br"><div id="sheets">
-    <div class="row"><span><span class="lg">Main sheet</span><span class="sm">Main</span></span><input type="range" id="sMain" min="0" max="1" step="0.005" aria-label="Main sheet"><canvas class="tt" id="ttMain" width="116" height="52"></canvas></div>
-    <div class="row"><span><span class="lg">Jib sheet</span><span class="sm">Jib</span></span><input type="range" id="sJib" min="0" max="1" step="0.005" aria-label="Jib sheet"><canvas class="tt" id="ttJib" width="116" height="52"></canvas></div>
+    <div class="row" id="rowMain"><span><span class="lg">Main sheet</span><span class="sm">Main</span></span><input type="range" id="sMain" min="0" max="1" step="0.005" aria-label="Main sheet"><canvas class="tt" id="ttMain" width="116" height="52"></canvas></div>
+    <div class="row" id="rowJib"><span><span class="lg">Jib sheet</span><span class="sm">Jib</span></span><input type="range" id="sJib" min="0" max="1" step="0.005" aria-label="Jib sheet"><canvas class="tt" id="ttJib" width="116" height="52"></canvas></div>
     <div class="scale"><span>in</span><span>out</span></div></div>
     <div class="row rowR"><span>Rudder</span><input type="range" id="sRud" min="-1" max="1" step="0.01" aria-label="Rudder"><span id="rudTxt" style="text-align:right">0°</span></div>
     <div id="hint"></div>
-    <div class="btns"><button id="bSheets" class="mob">Sheets</button><button id="bReef"><span class="lg">Full sail</span><span class="sm">Reef</span><kbd>R</kbd></button><button id="bTrim"><span class="lg">Auto-trim</span><span class="sm">Auto</span><kbd>Y</kbd></button><button id="bHelm"><span class="lg">Autohelm</span><span class="sm">Helm</span><kbd>T</kbd></button></div>
+    <div class="btns"><button id="bSheets" class="mob">Sheets</button><button id="bFlip"><i>Gybe</i><kbd>Space</kbd></button><button id="bReef"><span class="lg">Full sail</span><span class="sm">Reef</span><kbd>R</kbd></button><button id="bTrim"><span class="lg">Auto-trim</span><span class="sm">Auto</span><kbd>Y</kbd></button><button id="bHelm"><span class="lg">Autohelm</span><span class="sm">Helm</span><kbd>T</kbd></button></div>
   </div>
   <button class="steer" id="stL" aria-label="Steer to port"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
   <button class="steer" id="stR" aria-label="Steer to starboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
+  <div id="sfPad" role="slider" aria-label="Turn the board left or right"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><i id="sfN"></i><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></div>
+  <button id="sfFlip"><i>Gybe</i></button>
+  <div id="sfPow" role="slider" aria-label="Sail power: up for more, down for less"><span class="a">Power</span><span class="s">Ease</span><i id="sfK"></i></div>
   <div class="panel" id="wx" hidden>
     <div class="wxh"><b>Weather</b><button id="wxClose">Close<kbd>X</kbd></button></div>
     <div class="seg2"><button id="wxNat">Natural</button><button id="wxCus">Custom</button></div>

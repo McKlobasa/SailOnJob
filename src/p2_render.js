@@ -417,9 +417,9 @@ function buildOcean(rippleTex, atlasTex) {
       #include <logdepthbuf_fragment>
       if(uHullDim.y>0.0){ // no sea inside the boat's hull (cockpit, cabin), nor just above a deck that is under water
         vec3 hl=(uHullInv*vec4(vW,1.0)).xyz; float ht=(hl.z-uHullDim.x)/uHullDim.y; if(uHullOff>0.0) hl.x=abs(hl.x)-uHullOff; // catamaran: both hulls
-        if(ht>0.0&&ht<1.0&&hl.y>uHullDim.z){ float fi=ht*16.0; int i0=int(fi); int i1=min(i0+1,16); float fr=fi-float(i0);
+        if(ht>0.0&&ht<1.0&&hl.y>min(uHullDim.z,0.0)){ float fi=ht*16.0; int i0=int(fi); int i1=min(i0+1,16); float fr=fi-float(i0);
           float sh=mix(uSH[i0],uSH[i1],fr);
-          if(abs(hl.x)<mix(uHB[i0],uHB[i1],fr)*mix(0.86,1.0,clamp(hl.y/sh,0.0,1.0))-0.02&&hl.y<sh+uHullDim.w) discard; } }
+          if(hl.y>(uHullDim.z<0.0?sh+uHullDim.z:uHullDim.z)&&abs(hl.x)<mix(uHB[i0],uHB[i1],fr)*mix(0.86,1.0,clamp(hl.y/sh,0.0,1.0))-0.02&&hl.y<sh+uHullDim.w) discard; } }
       vec3 toC=uCam-vW; float dist=length(toC); vec3 V=toC/dist;
       float fp=length(fwidth(vP));
       vec3 n=vec3(0.0,1.0,0.0); float J=0.0;

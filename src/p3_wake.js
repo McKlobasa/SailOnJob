@@ -249,7 +249,7 @@ function updateSpray(dt) {
 const hullCut = { inv: new THREE.Matrix4(), dim: new THREE.Vector4(0, 0, 0, 0), hb: new Array(17).fill(0), sh: new Array(17).fill(0), off: { value: 0 } };
 function setHullCut() {
   const H = BT.hull; wake.cutFor = BT; hullCut.dim.y = 0; hullCut.off.value = BT.twin || 0; if (!H) return;
-  hullCut.dim.set(H.z0, H.loa, 0.25, 0.9 * Math.sqrt(BT.wakeW)); // stern-to-bow span, lowest cut height (above the waterline), height above the deck
+  const cut = BT.cut || [0.25, 0.9 * Math.sqrt(BT.wakeW)]; hullCut.dim.set(H.z0, H.loa, cut[0], cut[1]); // stern-to-bow span, lowest cut height (above the waterline), height above the deck
   for (let i = 0; i <= 16; i++) { hullCut.hb[i] = H.halfBeam(i / 16); hullCut.sh[i] = H.sheer(i / 16); }
 }
 const _hm = new THREE.Matrix4(), _hv = new THREE.Vector3(), _hw = { x: 0, y: 0, z: 0 };

@@ -26,6 +26,10 @@ const BOATS = {
     // of the centre-line and arm length (m), lf: lever of the leeward foil's lift, cdA: drag area of foils, arms and
     // rudder in the water (m²), span: induced-drag span factor (π b² e, m²), ride: hull height above the sea when flying
     foil: { to: 6.3, land: 5.0, arm: 1150, pivX: 2.15, armL: 4.3, lf: 4.4, cdA: 0.02, span: 75, ride: 1.55 } },
+  // windsurfer: 2.45 m freeride board, one sail (no jib, no rudder), a 75 kg rider who is also the ballast. See surfStep.
+  // cap: the heeling moment the rider can hold leaning right out in the harness (N m), hCE: height of the sail's pull
+  surf: { surf: true, mass: 97, mainArea: 8.4, jibArea: 0, hCE: 1.75, cap: 1120, mainMin: 4, mainMax: 90, jibMin: 0, jibMax: 0, GM: 0.3, Ix: 20,
+    fric: 9, wave: 0, vh: 3, lat: [150, 170, 220], rudDrag: 0, turn: 0.2, yawTau: 0.25, wh: 0, windage: 0.45, draft: 0.55, helmK: 1.6, helmD: 0.35 },
 };
 let BOAT = BOATS.cruiser;
 function sailCoeffs(a) { // a: angle of attack, degrees, >= 0
@@ -111,7 +115,8 @@ function newBoat() {
   return { x: 0, z: 0, heading: 0, u: 0, v: 0, r: 0, heel: 0, heelRate: 0,
     rudder: 0, main: 0.5, jib: 0.5, reef: 0, crewX: 0, fly: 0, capsized: false, capT: 0, arm: [0, 0], lift: 0, fh: 0, splash: 0, foilR: 0, load: 0,
     boom: 0, jibAng: 0, mainAoA: 0, jibAoA: 0, awa: 0, aws: 0, drive: 0, side: 0, aground: false,
-    thr: 0, gear: 0, gearT: 0, rpm: 0, engOn: true, thrust: 0, bt: 0, btOn: false, clunk: 0, wash: 0 };
+    thr: 0, gear: 0, gearT: 0, rpm: 0, engOn: true, thrust: 0, bt: 0, btOn: false, clunk: 0, wash: 0,
+    st: 1, pow: 0, lean: 0, need: 0, plane: 0, over: 0, under: 0, upT: 9, fall: null, man: null, done: null, falls: 0, easy: false }; // windsurfer
 }
 // wind: {vx, vz} true wind velocity (m/s, where air goes) in world (x east, z south)
 function stepBoat(b, wind, dt, depthAt) {
@@ -188,6 +193,122 @@ function stepBoat(b, wind, dt, depthAt) {
       if (d > -1.2) { b.x -= nx * dt * 1.2; b.z -= nz * dt * 1.2; }
     }
   }
+}
+
+// ---------- windsurfer. The rider is trim, ballast and rudder in one, so this is its own small model. The player gives
+// two things: b.rudder (which way to turn the board: −0.6 … 0.6) and b.main (0 sail pulled right in … 1 let right out),
+// plus surfFlip (tack or gybe). Automatic: leaning out against the pull (b.lean 0 … 1 right out in the harness, follows
+// b.need with the rider's reaction time), getting onto the plane (b.plane), footstraps, waterstarts.
+// b.st is the side the rider stands on (+1 starboard). The sail works when the wind comes from that side.
+// Falls (b.fall): 'over' = pulled over the front when the sail pulls harder than the rider can hold for a moment,
+// 'back' = dropped into the water when the pull vanishes while leaning far out. After either the rider floats, then
+// waterstarts: SURF gives the moments (s) when the splash is over and when standing again.
+// b.man: a tack or gybe under way { type, t, T, q, from, to }. A gybe is a matter of timing: the sail is flipped best as the
+// stern passes through the wind (surfOff = degrees from dead downwind, − before, + after).
+const SURF = { ang: { good: 18, poor: 44 }, over: { splash: 0.75, start: 3.6, up: 6.4 }, back: { splash: 0.7, start: 2.2, up: 5.0 } };
+const surfWrap = a => ((a + 540) % 360) - 180;
+function surfTwa(b, wind) { return surfWrap(Math.atan2(-wind.vx, wind.vz) * R2D - b.heading); } // + = wind from starboard
+function surfOff(b, wind) { const a = surfTwa(b, wind); return (Math.sign(a) || 1) === b.st ? Math.abs(a) - 180 : 180 - Math.abs(a); }
+function surfFall(b, type, why) { if (b.fall) return; b.fall = { type, why, t: 0, u0: b.u, b0: surfWrap(b.boom) }; b.boom = b.fall.b0; b.man = null; b.over = b.under = 0; b.falls++; }
+function surfFlip(b, wind, force) { // the tack/gybe button; returns what happened
+  if (b.fall || b.man) return 'busy';
+  const twa = Math.abs(surfTwa(b, wind)), off = surfOff(b, wind);
+  if (twa < 76 && !force) { b.man = { type: 'tack', t: 0, T: b.u > 1 ? 3.0 : 3.8, q: 1, from: b.st, to: -b.st }; return 'tack'; }
+  if (off < -62) return 'early';
+  const a = Math.abs(off); let q = a <= SURF.ang.good ? 2 : a <= SURF.ang.poor || b.plane < 0.4 || force ? 1 : 0; // off the plane there is time to spare
+  if (force) q = Math.min(q, 1);
+  b.man = { type: 'gybe', t: 0, T: q === 2 ? 1.5 : 2.1, q, off, from: b.st, to: -b.st };
+  return ['bad', 'poor', 'good'][q];
+}
+function surfPower(b, area, aws, absA, pow) { // sail coefficients × area for a power setting 0 … 1, and the angle of attack
+  const best = absA < 105 ? 23 : 23 + (absA - 105) / 75 * 62; // on a run the sail is a plate across the wind
+  const aoa = Math.min(absA - BOAT.mainMin, best * pow), [cl, cd] = sailCoeffs(Math.max(0, aoa));
+  return [cl * area, cd * area, aoa];
+}
+function surfTrim(b, dt) { // easy mode: hold as much power as the rider can lean against, a little in reserve
+  const area = BOAT.mainArea * [1, 0.8, 0.62][b.reef], q = 0.5 * 1.225 * b.aws * b.aws * BOAT.hCE / BOAT.cap; let best = 0;
+  for (let p = 0.05; p <= 0.96; p += 0.07) { const [cl, cd] = surfPower(b, area, b.aws, Math.abs(b.awa), p); if (q * Math.hypot(cl, cd) < 0.86) best = p; }
+  b.main += Math.max(-1.2 * dt, Math.min(1.8 * dt, 1 - best - b.main));
+}
+function surfStep(b, wind, dt, depthAt) {
+  const sm = (a, c, x) => { const k = Math.min(1, Math.max(0, (x - a) / (c - a))); return k * k * (3 - 2 * k); };
+  const ps = Math.sin(b.heading * D2R), pc = Math.cos(b.heading * D2R), fx = ps, fz = -pc, rx = pc, rz = ps;
+  const ax = wind.vx - (b.u * fx + b.v * rx), az = wind.vz - (b.u * fz + b.v * rz), af = ax * fx + az * fz, as = ax * rx + az * rz;
+  const aws = Math.hypot(af, as) + 1e-6, awa = Math.atan2(-as, -af) * R2D, absA = Math.abs(awa), ws = awa >= 0 ? 1 : -1;
+  b.awa = awa; b.aws = aws;
+  const area = BOAT.mainArea * [1, 0.8, 0.62][b.reef], twa = surfTwa(b, wind), tws = Math.hypot(wind.vx, wind.vz), dead = 180 - Math.abs(twa);
+  const S = SURF[b.fall ? b.fall.type : 'over'];
+  // how much of the sail's power the rider has in hand
+  let hand = 1;
+  if (b.fall) hand = 0.35 * sm(S.start + 0.6, S.up, b.fall.t);
+  else if (b.man) { const k = b.man.t / b.man.T; hand = b.man.type === 'tack' ? 0.5 * (1 - sm(0, 0.25, k)) + 0.5 * sm(0.8, 1, k) : 0.15 + 0.85 * (1 - sm(0, 0.2, k)) + 0.85 * sm(0.7, 1, k); }
+  else b.upT = Math.min(9, b.upT + dt);
+  hand *= Math.min(1, 0.35 + 0.65 * b.upT / 1.6);
+  const wrong = !b.man && !b.fall && ws !== b.st; // wind on the back of the sail (sailing clew first past dead downwind, or taken aback)
+  const back = wrong ? Math.min(absA, 180 - absA) : 0;
+  if (wrong) hand *= Math.max(0.25, 1 - back / 60);
+  const pow = (1 - b.main) * hand; let [CL, CD, aoa] = surfPower(b, area, aws, absA, pow);
+  { // hard pressed, the top of the sail twists open and spills some of the gust by itself
+    const n0 = 0.5 * 1.225 * aws * aws * Math.hypot(CL, CD) * BOAT.hCE / BOAT.cap, tw = n0 > 0.8 ? (0.8 + (n0 - 0.8) / (1 + 0.9 * (n0 - 0.8))) / n0 : 1; CL *= tw; CD *= 0.4 + 0.6 * tw; }
+  b.mainAoA = b.fall ? 5 : b.man ? 0 : aoa; b.jibAoA = 10; b.jibAng = 0; b.pow = pow;
+  // where the boom points (− = to port): to leeward of the wind by the angle of attack; clew first it is held out past square
+  const bT = wrong && absA > 90 ? -b.st * Math.min(120, 360 - absA - aoa) : -ws * Math.max(0, absA - aoa);
+  if (!b.man) b.boom += (Math.max(-125, Math.min(125, bT)) - b.boom) * Math.min(1, dt * 7);
+  else { // tacking the sail luffs over the tail and fills on the other side; gybing the clew swings round over the bow
+    const m = b.man, k = m.t / m.T; if (m.b0 === undefined) m.b0 = b.boom;
+    if (m.type === 'tack') b.boom = m.b0 * (1 - sm(0, 0.35, k)) - m.to * 32 * sm(0.6, 0.95, k);
+    else b.boom = m.b0 + (-m.from * 360 + m.from * 78 - m.b0) * sm(0.22, 0.85, k);
+  }
+  const q = 0.5 * 1.225 * aws * aws, df = af / aws, ds = as / aws, lf = ws > 0 ? -ds : ds, ls = ws > 0 ? df : -df;
+  const Ff = q * (CL * lf + CD * df + BOAT.windage * df), Fs = q * (CL * ls + CD * ds + BOAT.windage * ds * 0.5);
+  b.drive = Ff; b.side = Fs;
+  // the rider against the sail
+  const F = q * Math.hypot(CL, CD); b.need = F * BOAT.hCE / BOAT.cap;
+  const nT = Math.min(1, b.need), tau = nT > b.lean ? 0.3 : 0.5; b.lean += (nT - b.lean) * Math.min(1, dt / tau);
+  if (!b.fall && !b.man && b.upT > 2.5) {
+    b.over = Math.max(0, b.over + (b.need > 1.15 ? dt * Math.min(3, (b.need - 1.15) * 4 + 0.4) : -dt * 1.5));
+    b.under = Math.max(0, b.under + (b.lean - b.need > 0.42 ? dt : -dt * 2));
+    if (!b.easy) { if (b.over > 1) surfFall(b, 'over', 'gust'); else if (b.under > 0.3) surfFall(b, 'back', 'lull'); }
+    else b.over = b.under = 0;
+  } else b.over = b.under = 0;
+  // sailing past dead downwind without flipping the sail; taken aback through the wind
+  if (wrong && absA > 90 && !b.fall && !b.man) { const o = surfOff(b, wind); if (o > (b.easy ? 28 : 58)) { if (b.easy || b.plane < 0.4) { surfFlip(b, wind, true); b.auto = true; } else surfFall(b, 'back', 'late'); } }
+  // water: displacement sailing up to the hump, then skimming on the plane
+  const u = b.u, au = Math.abs(u); b.plane = sm(3.3, 5.6, u) * (b.fall ? 0 : 1);
+  const Rd = 11 * au + 7.5 * u * u, Rp = 74 + 1.75 * u * u;
+  let R = (u >= 0 ? Rd + (Rp - Rd) * b.plane : -Rd * 2);
+  R += Math.abs(b.r) * (b.man && b.man.type === 'gybe' && b.man.q === 2 ? 25 : 60) * sm(2, 6, u); // carving costs a little
+  if (b.fall) R += u * (b.fall.t < S.up - 0.8 ? 150 : 30);
+  if (b.man) R += b.man.type === 'tack' ? 45 * u : b.man.q === 2 ? 0 : b.man.q === 1 ? 65 * u : 95 * u;
+  const L = BOAT.lat, Flat = -(L[0] * au + L[1]) * b.v - L[2] * b.v * Math.abs(b.v);
+  b.u += ((Ff - R + (b.seaF || 0)) / (BOAT.mass * 1.08) + 0.4 * b.r * b.v) * dt;
+  b.v += ((Fs + Flat) / (BOAT.mass * 1.5) - 0.25 * b.r * u) * dt;
+  // turning: a tilt of the rig at low speed, a carve on the plane
+  const sp = Math.max(0, u); let rT = b.rudder / 0.6 * (0.26 + 0.09 * Math.min(sp, 4)) * (1 - 0.25 * sm(8, 14, sp));
+  if (b.fall) { // the board swings round to lie across the wind, ready for the waterstart
+    const want = b.st * 98; rT = Math.max(-0.5, Math.min(0.5, surfWrap(twa - want) * D2R * 0.9)) * sm(0.8, 2.2, b.fall.t);
+  } else if (b.man && b.man.type === 'tack') { // carried up into the wind and through it
+    const k = b.man.t / b.man.T, want = k < 0.4 ? b.man.from * 4 : b.man.to * 46; rT = Math.max(-0.95, Math.min(0.95, surfWrap(twa - want) * D2R * 2.4)) * sm(0, 0.12, k);
+  } else if (b.man && b.man.q > 0 && Math.abs(b.rudder) < 0.12) rT = b.man.from * (b.man.off < 40 ? (b.man.q === 2 ? 0.75 : 0.5) : 0.15); // keeps carving round unless told otherwise
+  else if (!b.man && Math.abs(twa) < 32) { const to = (Math.sign(twa) || 1); const c = 1 - Math.abs(twa) / 32; if (rT * to > 0) rT *= 1 - 0.75 * c; rT -= (wrong ? -ws * 0.5 : b.st * 0.22) * c; } // can't be pushed through the wind without tacking
+  b.r += (rT - b.r) * Math.min(1, dt / BOAT.yawTau);
+  b.heading = (b.heading + b.r * R2D * dt + 360) % 360;
+  // small heel of the board: leans into a carve
+  const hT = Math.max(-0.3, Math.min(0.3, b.r * (0.06 + 0.28 * b.plane))) + (b.fall ? 0 : -b.st * 0.02 * b.lean); b.heelRate = 0; b.heel += (hT - b.heel) * Math.min(1, dt * 5);
+  // manoeuvres and falls run on their own clocks
+  if (b.man) {
+    const m = b.man; m.t += dt;
+    if (m.q === 0 && m.t > 0.55) { b.st = m.from; surfFall(b, m.off < 0 ? 'over' : 'back', m.off < 0 ? 'early' : 'late'); }
+    else if (m.t >= m.T) { b.st = m.to; b.man = null; b.lean = Math.min(b.lean, 0.3); b.upT = m.type === 'tack' ? 0.6 : m.q === 2 ? 1.6 : 0.4; b.done = m; b.boom = surfWrap(b.boom); }
+  }
+  if (b.fall) {
+    b.fall.t += dt; b.lean = 0;
+    if (b.fall.t > S.start * 0.5) { b.main = Math.max(b.main, 0.45); }
+    if (b.fall.t >= S.up) { b.fall = null; b.upT = 0; b.lean = 0.25; }
+  }
+  // move, run aground
+  const nx = b.u * fx + b.v * rx, nz = b.u * fz + b.v * rz; b.x += nx * dt; b.z += nz * dt; b.aground = false;
+  if (depthAt) { const d = depthAt(b.x, b.z); if (d > -BOAT.draft) { b.aground = true; b.u *= 1 - Math.min(1, dt * 5); b.v *= 1 - Math.min(1, dt * 5); if (d > -0.35) { b.x -= nx * dt * 1.2; b.z -= nz * dt * 1.2; } } }
 }
 
 // ---------- harbour manoeuvring: a force-based low-speed model (surge u, sway v, yaw r) for docking under engine.
@@ -268,4 +389,4 @@ function dockStep(b, wind, dt, ext, depthAt) {
     if (d > -BOAT.draft) { b.aground = true; const k = Math.min(1, (d + BOAT.draft) / 1.2); b.u *= 1 - Math.min(1, dt * (2 + 8 * k)); b.v *= 1 - Math.min(1, dt * 4); b.r *= 1 - Math.min(1, dt * 3); }
   }
 }
-if (typeof module !== 'undefined') module.exports = { BOATS, dockStep, catRM, armAng, armCG, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };
+if (typeof module !== 'undefined') module.exports = { BOATS, SURF, surfTrim, surfStep, surfFlip, surfOff, surfTwa, surfPower, dockStep, catRM, armAng, armCG, setBoat: id => { BOAT = BOATS[id]; }, sailCoeffs, newBoat, stepBoat, D2R, R2D };

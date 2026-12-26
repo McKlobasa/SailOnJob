@@ -4,7 +4,8 @@ function toast(s, ms = 3400) { const t = $('toast'); t.textContent = s; t.classL
 function syncButtons() {
   $('bHelm').classList.toggle('on', opt.helm); $('bTrim').classList.toggle('on', opt.autoTrim);
   $('bView').classList.toggle('on', opt.view === 'helm'); $('bSound').classList.toggle('on', opt.sound);
-  $('bReef').querySelector('.lg').textContent = ['Full sail', 'Reef 1', 'Reef 2'][B.reef]; $('bReef').querySelector('.sm').textContent = ['Reef', 'Reef 1', 'Reef 2'][B.reef]; $('bReef').classList.toggle('on', B.reef > 0);
+  if (BOAT.surf) { const s = ['8.4', '6.7', '5.2'][B.reef]; $('bReef').querySelector('.lg').textContent = `Sail ${s} m²`; $('bReef').querySelector('.sm').textContent = `${s} m²`; $('bReef').classList.toggle('on', B.reef > 0); }
+  else { $('bReef').querySelector('.lg').textContent = ['Full sail', 'Reef 1', 'Reef 2'][B.reef]; $('bReef').querySelector('.sm').textContent = ['Reef', 'Reef 1', 'Reef 2'][B.reef]; $('bReef').classList.toggle('on', B.reef > 0); }
   document.querySelectorAll('#voy button').forEach(b => b.classList.toggle('on', +b.dataset.v === voyage));
   document.querySelectorAll('#day button').forEach(b => b.classList.toggle('on', +b.dataset.d === daySpeed));
 }
@@ -22,6 +23,49 @@ const sliding = {};
 $('bChart').onclick = () => toggleChart();
 $('bMenu').onclick = () => { $('tr').classList.toggle('open'); lastInput = performance.now(); };
 $('trMore').addEventListener('click', e => { if (e.target.closest('button') && !e.target.closest('.seg')) $('tr').classList.remove('open'); });
+// ---------- windsurfer: labels, the steering pad, the power slider and the tack/gybe button
+function surfUi() {
+  const on = !!BOAT.surf, t = (q, a, b) => { document.querySelector(q).textContent = on ? a : b; };
+  document.body.classList.toggle('surf', on);
+  t('#rowMain .lg', 'Sail power', 'Main sheet'); t('#sheets .scale span:first-child', 'less', 'in'); t('#sheets .scale span:last-child', 'more', 'out');
+  t('#bTrim .lg', 'Easy mode', 'Auto-trim'); t('#bTrim .sm', 'Easy', 'Auto'); t('#bHelm .lg', 'Hold course', 'Autohelm'); t('#bHelm .sm', 'Hold', 'Helm'); t('#lHeel', 'Lean', 'Heel'); $('bView').firstChild.textContent = on ? 'Surfer view' : 'Helm view';
+  $('sMain').setAttribute('aria-label', on ? 'Sail power' : 'Main sheet'); surfIn.steer = 0; syncButtons();
+}
+function surfHud() { // the button names what it will do and lights up at the right moment of a gybe
+  const twa = Math.abs(surfTwa(B, wind)), gybe = twa > 76, off = surfOff(B, wind), a = Math.abs(off), idle = !B.fall && !B.man;
+  const cl = !idle ? 'busy' : gybe && a <= SURF.ang.good ? 'now' : gybe && a <= SURF.ang.poor ? 'near' : '';
+  for (const id of ['sfFlip', 'bFlip']) { const el = $(id); el.querySelector('i').textContent = gybe ? 'Gybe' : 'Tack'; el.classList.toggle('now', cl === 'now'); el.classList.toggle('near', cl === 'near'); el.classList.toggle('busy', cl === 'busy'); }
+  $('sfK').style.top = `${8 + B.main * 84}%`; $('sfPow').classList.toggle('hot', !B.fall && B.need > 1.05);
+}
+function surfHint() {
+  const twa = Math.abs(surfTwa(B, wind)), off = surfOff(B, wind), k = wind.tws * kn;
+  if (B.fall) return B.fall.t < SURF[B.fall.type].start ? 'In the water. Hold on to the boom' : 'Waterstart: the sail lifts you back up';
+  if (B.man) return B.man.type === 'tack' ? 'Stepping round the mast' : 'The sail flips over';
+  if (B.aground) return 'Too shallow for the fin. Steer for deeper water';
+  if (!opt.autoTrim && B.need > 1.05) return LOWQ ? 'Overpowered! Let the sail out' : 'Overpowered! Let the sail out (S)';
+  if (off > -SURF.ang.good && twa > 90) return off > SURF.ang.good ? 'Flip the sail now, before the wind catches it' : LOWQ ? 'Now! Press Gybe' : 'Now! Flip the sail (Space)';
+  if (off > -62 && twa > 90 && Math.abs(B.rudder) > 0.2) return 'Keep carving. Flip the sail when the wind is right behind';
+  if (twa < 28 && B.u < 1.5) return LOWQ ? 'Facing the wind. Press Tack or turn away' : 'Facing the wind. Tack (Space) or turn away';
+  if (B.plane > 0.8) return B.need > 0.95 ? 'Planing at full power' : opt.autoTrim ? 'Planing, power on easy mode' : 'Planing';
+  if (B.plane > 0.1) return 'Getting onto the plane…';
+  if (!opt.autoTrim && B.main > 0.7) return LOWQ ? 'Pull the sail in for power' : 'Pull the sail in for power (W)';
+  if (k < 9.5) return 'Too light to plane, just gliding. Weather has more wind';
+  if (k > 19 && B.reef === 0) return 'A lot of wind for this sail. Try a smaller one';
+  return twa < 60 || twa > 150 ? 'Turn across the wind to get planing' : '';
+}
+{
+  const pad = $('sfPad'), nub = $('sfN'); let pid = null;
+  const set = e => { const r = pad.getBoundingClientRect(), x = Math.max(-1, Math.min(1, (e.clientX - r.left - r.width / 2) / (r.width * 0.36))); surfIn.steer = Math.abs(x) < 0.08 ? 0 : Math.sign(x) * Math.pow(Math.abs(x), 1.3); nub.style.left = `${50 + x * 32}%`; lastInput = performance.now(); };
+  pad.addEventListener('pointerdown', e => { e.preventDefault(); pad.setPointerCapture(e.pointerId); pid = e.pointerId; set(e); });
+  pad.addEventListener('pointermove', e => { if (e.pointerId === pid) set(e); });
+  const up = e => { if (e.pointerId !== pid) return; pid = null; surfIn.steer = 0; nub.style.left = '50%'; }; for (const v of ['pointerup', 'pointercancel', 'lostpointercapture']) pad.addEventListener(v, up);
+  const pw = $('sfPow'); let wid = null;
+  const setP = e => { const r = pw.getBoundingClientRect(); if (opt.autoTrim) toggleAutoTrim(); B.main = Math.max(0, Math.min(1, ((e.clientY - r.top) / r.height - 0.08) / 0.84)); $('sfK').style.top = `${8 + B.main * 84}%`; lastInput = performance.now(); };
+  pw.addEventListener('pointerdown', e => { e.preventDefault(); pw.setPointerCapture(e.pointerId); wid = e.pointerId; setP(e); });
+  pw.addEventListener('pointermove', e => { if (e.pointerId === wid) setP(e); }); for (const v of ['pointerup', 'pointercancel', 'lostpointercapture']) pw.addEventListener(v, () => { wid = null; });
+  $('sfFlip').addEventListener('pointerdown', e => { e.preventDefault(); surfButton(); }); $('bFlip').onclick = () => surfButton();
+  for (const id of ['sfPad', 'sfPow', 'sfFlip']) $(id).addEventListener('contextmenu', e => e.preventDefault());
+}
 $('bSheets').onclick = () => { $('br').classList.toggle('open'); $('bSheets').classList.toggle('on', $('br').classList.contains('open')); };
 $('bShow').onclick = () => { if (!opt.hud) toggleHud(); };
 for (const [id, k] of [['stL', 'a'], ['stR', 'd']]) {
@@ -102,6 +146,7 @@ function updateHud(dtR) {
   if (!sliding.sRud) $('sRud').value = B.rudder / 0.6; $('rudTxt').textContent = `${Math.round(B.rudder * R2D)}°`;
   if (!$('wx').hidden) syncWeather(false);
   drawDial(); drawTell('ttMain', B.mainAoA, B.main > 0.97 && Math.abs(B.awa) > 130); drawTell('ttJib', B.jibAoA + 3, B.jib > 0.97 && Math.abs(B.awa) > 130);
+  if (BOAT.surf) { $('nHeel').textContent = B.fall ? '–' : `${Math.round(B.lean * 42)}°`; surfHud(); $('hint').textContent = surfHint(); $('hud').classList.toggle('quiet', performance.now() - lastInput > 9000); return; }
   let h = '';
   if (HB.on) { dockHud(); $('dkHint').textContent = dockHint(); $('hint').textContent = ''; $('hud').classList.toggle('quiet', performance.now() - lastInput > 9000); return; }
   const aa = Math.abs(B.awa);
@@ -318,10 +363,10 @@ function updateAudio(dtR) {
   st(A.wind.gain, Math.min(0.55, 0.025 + Math.pow(aws / 11, 2) * 0.32)); st(A.windF.frequency, 320 + aws * 60, 0.5);
   st(A.whist.gain, smooth(7, 15, aws) * 0.045); st(A.whistF.frequency, 1500 + aws * 60, 0.8);
   const sp = Math.max(0, B.u);
-  const fly = BOAT.foil ? B.fh : 0;
+  const fly = BOAT.foil ? B.fh : 0, skim = BOAT.surf ? B.plane : 0;
   st(A.water.gain, Math.min(0.42, sp / 4 * 0.32) * (0.7 + 0.3 * Math.sin(simT * 1.4) * Math.sin(simT * 0.37 + 1)) * (1 - 0.8 * fly));
   st(A.foil.gain, fly * smooth(6, 16, sp) * 0.035, 0.6); st(A.foilO.frequency, 140 + sp * 11, 0.8); st(A.foilF.frequency, 280 + sp * 22, 0.8);
-  st(A.foilH.gain, fly * smooth(5, 20, sp) * 0.05, 0.6); st(A.waterF.frequency, 380 + sp * 260, 0.4);
+  st(A.foilH.gain, fly * smooth(5, 20, sp) * 0.05 + skim * smooth(3, 13, sp) * 0.045, 0.6); st(A.waterF.frequency, 380 + sp * 260, 0.4);
   st(A.sea.gain, 0.05 + Hs * 0.04);
   { const on = HB.on && B.rpm > 50, rp = B.rpm, load = Math.min(1, Math.abs(B.thrust) / (BOAT.dock ? BOAT.dock.T0 : 1)); // engine (harbour mode)
     st(A.eng.gain, on ? 0.16 + 0.12 * load : 0, 0.15); st(A.engO.frequency, Math.max(8, rp / 40), 0.1); st(A.engO2.frequency, Math.max(16, rp / 20), 0.1); st(A.engF.frequency, 160 + rp * 0.08 + load * 200, 0.2);
@@ -370,7 +415,7 @@ function begin(cont) {
   if (MAP.dock) dockBegin(); else if (HB.on) dockEnd();
   if (sv) {
     Object.assign(B, { x: sv.x, z: sv.z, heading: sv.heading, main: sv.main, jib: sv.jib, reef: sv.reef || 0, u: 1 }); hours = sv.hours; simT = sv.simT || 0; track.push(...(sv.track || []));
-    O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R;
+    O.x = Math.round(B.x / 500) * 500; O.z = Math.round(B.z / 500) * 500; camHeading = B.heading * D2R; if (BOAT.surf) { surfReady(); B.main = sv.main; }
   } else { try { localStorage.removeItem(saveKey()); } catch (e) { } }
   cam.yaw = 0.35; cam.pitch = 0.16;
   started = running = true; lastInput = performance.now();
@@ -388,7 +433,7 @@ function syncIntro() {
   $('introP').textContent = MAP.intro;
   document.querySelectorAll('#maps button').forEach(b => b.classList.toggle('on', b.dataset.map === MAP_ID));
   document.querySelectorAll('#boats button').forEach(b => { b.classList.toggle('on', b.dataset.boat === BOAT_ID); b.disabled = !!MAP.dock && !BOATS[b.dataset.boat].dock; });
-  $('keysSail').hidden = !!MAP.dock; $('keysDock').hidden = !MAP.dock; $('go').textContent = MAP.dock ? 'Start the engine' : 'Cast off';
+  const sf = !!BOAT.surf && !MAP.dock; $('keysSail').hidden = !!MAP.dock || sf; $('keysSurf').hidden = !sf; $('keysDock').hidden = !MAP.dock; $('go').textContent = MAP.dock ? 'Start the engine' : sf ? 'Hit the water' : 'Cast off';
   $('cont').hidden = !loadSave();
 }
 function selectMap(id) {
@@ -445,5 +490,5 @@ function init() {
     if (!window.__TEST) requestAnimationFrame(t => { last = t; loop(t); });
   }, 40);
 }
-window.__sail = { B, weather, wxs, cloudShadeAt, present: (dt = 1) => present(dt), scene, snapWeather, setSky: m => { weather.sky = m; snapWeather(); }, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, get Hs() { return Hs; }, set Hsw(v) { Hsw = v; }, get Hsw() { return Hsw; }, gustAt, leeAt, seaAmpAt, seaTarget, LEE, waveH, get O() { return O; }, WAVES, HB, hbStart, dockStep: () => dockStep, setView, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera, foamBake, renderer }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer, U, RES, adaptRes, FIN, AO };
+window.__sail = { B, weather, wxs, cloudShadeAt, present: (dt = 1) => present(dt), scene, snapWeather, setSky: m => { weather.sky = m; snapWeather(); }, get MAP() { return MAP; }, MON, mon: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateMonsters(dt); } }, selectBoatModel, get BT() { return BT; }, selectMap, build: id => { build(id); resetBoat(); }, BERGS, opt, get hours() { return hours; }, set hours(v) { hours = v; }, updateSky, begin, cam, toggleChart, toggleView, toggleFull, wind, set Hs(v) { Hs = v; }, get Hs() { return Hs; }, set Hsw(v) { Hsw = v; }, get Hsw() { return Hsw; }, gustAt, leeAt, seaAmpAt, seaTarget, LEE, waveH, get O() { return O; }, WAVES, HB, hbStart, dockStep: () => dockStep, surfButton, surfFall: t => surfFall(B, t, t === 'over' ? 'gust' : 'lull'), setView, teleport: (x, z, h) => { B.x = x; B.z = z; B.heading = h; O.x = Math.round(x / 500) * 500; O.z = Math.round(z / 500) * 500; resetWake(); camHeading = h * D2R; }, ISL, glowPts, hud: () => { hudT = 1; updateHud(0); }, life: (sec, dt = 0.05) => { for (let i = 0; i < sec / dt; i++) { simT += dt; updateWind(hours, simT, O); updateWaveUniforms(simT, O); updateLife(dt); } }, lifeState: () => life, advance: sec => { for (let i = 0; i < sec * 60; i++) physics(1 / 60); hours += sec * daySpeed / 3600; }, water: () => ({ wake, spray, boat, camera, foamBake, renderer }), play: (sec, fps = 30) => { for (let f = 0; f < sec * fps; f++) { for (let i = 0; i < 60 / fps; i++) physics(1 / 60); updateVisuals(1 / fps); } hours += sec * daySpeed / 3600; }, detail: () => { updateDetail(true); return DET; }, depthAt, render: (dt = 1) => { updateSky(true); updateVisuals(0.016); present(dt); }, look, setLook, setFov, renderer, U, RES, adaptRes, FIN, AO };
 init();
